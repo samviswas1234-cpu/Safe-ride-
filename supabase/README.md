@@ -4,7 +4,7 @@ This adds backend source files only. It does not change the existing website des
 
 ## 1. Create the database schema
 In Supabase Dashboard → SQL Editor, open and run:
-- `supabase/migrations/202611300001_saf eride_backend.sql` (use the actual filename in this folder; remove the space if copying the path).
+- `supabase/migrations/202611300001_saferide_backend.sql` 
 
 The schema creates devices, hashed device credentials, GPS readings, and test-event storage. Row Level Security prevents public reads and direct client writes.
 
