@@ -1,5 +1,10 @@
 import {
   MAX_LINE_LENGTH,
+  type AckMessage,
+  type CrashSource,
+  type DiagEvent,
+  type DiagMessage,
+  type EventMessage,
   type GpsNoFixMessage,
   type GpsTelemetry,
   type Telemetry,
@@ -9,26 +14,63 @@ import {
 class InvalidTelemetry extends Error {}
 
 const MAX_TEXT_LENGTH = 32;
+/** Ack error/info text from the device. Lines are capped at MAX_LINE_LENGTH anyway. */
+const MAX_ACK_TEXT_LENGTH = 120;
+/** Satellites in view: GPS+GLONASS+others never approach this. */
+const MAX_SATS_VIEW = 99;
+/** Crash speeds are km/h. Anything above this is a corrupt reading. */
+const MAX_SPEED_KMPH = 500;
+/** Peak acceleration in g. Anything above this is a corrupt reading. */
+const MAX_PEAK_G = 200;
+const MAX_EVENT_ID = 65535;
 
 function fail(reason: string): never {
   throw new InvalidTelemetry(reason);
 }
 
-function readOptionalText(o: Record<string, unknown>, key: string): string | null {
+function readOptionalText(
+  o: Record<string, unknown>,
+  key: string,
+  maxLength: number = MAX_TEXT_LENGTH,
+): string | null {
   const value = o[key];
   if (value === undefined || value === null) return null;
-  if (typeof value !== "string" || value.length === 0 || value.length > MAX_TEXT_LENGTH) {
+  if (typeof value !== "string" || value.length === 0 || value.length > maxLength) {
     fail(`invalid ${key}`);
   }
   return value;
 }
 
 /** Absent or null -> null. Otherwise must be a finite number >= 0 (optionally an integer). */
-function readOptionalNumber(o: Record<string, unknown>, key: string, integer = false): number | null {
+function readOptionalNumber(
+  o: Record<string, unknown>,
+  key: string,
+  integer = false,
+  max = Infinity,
+): number | null {
   const value = o[key];
   if (value === undefined || value === null) return null;
-  if (typeof value !== "number" || !Number.isFinite(value) || value < 0) fail(`invalid ${key}`);
+  if (typeof value !== "number" || !Number.isFinite(value) || value < 0 || value > max) {
+    fail(`invalid ${key}`);
+  }
   if (integer && !Number.isInteger(value)) fail(`invalid ${key}`);
+  return value;
+}
+
+/** Absent -> false. Otherwise must be a boolean. */
+function readOptionalBoolean(o: Record<string, unknown>, key: string): boolean {
+  const value = o[key];
+  if (value === undefined) return false;
+  if (typeof value !== "boolean") fail(`invalid ${key}`);
+  return value;
+}
+
+/** Required integer 0..65535: the crash event id. */
+function readEventId(o: Record<string, unknown>): number {
+  const value = o.id;
+  if (typeof value !== "number" || !Number.isInteger(value) || value < 0 || value > MAX_EVENT_ID) {
+    fail("invalid id");
+  }
   return value;
 }
 
@@ -46,12 +88,25 @@ function parseGps(o: Record<string, unknown>, device: string | null, fw: string 
   if (typeof fix !== "boolean") fail("fix must be true or false");
 
   const satellites = readOptionalNumber(o, "satellites", true);
+  // Absent on firmware older than 1.2.0.
+  const sats_view = readOptionalNumber(o, "sats_view", true, MAX_SATS_VIEW);
   const hdop = readOptionalNumber(o, "hdop");
   const age_ms = readOptionalNumber(o, "age_ms");
+  const sim = readOptionalBoolean(o, "sim");
 
   if (!fix) {
     // lat, lon and speed_kmph are not expected here. Any present values are ignored.
-    const noFix: GpsNoFixMessage = { type: "gps", fix: false, device, fw, satellites, hdop, age_ms };
+    const noFix: GpsNoFixMessage = {
+      type: "gps",
+      fix: false,
+      device,
+      fw,
+      satellites,
+      sats_view,
+      hdop,
+      age_ms,
+      sim,
+    };
     return noFix;
   }
 
@@ -64,8 +119,101 @@ function parseGps(o: Record<string, unknown>, device: string | null, fw: string 
     lon: readCoordinate(o, "lon", 180),
     speed_kmph: readOptionalNumber(o, "speed_kmph"),
     satellites,
+    sats_view,
     hdop,
     age_ms,
+    sim,
+  };
+}
+
+const DIAG_EVENTS: readonly DiagEvent[] = ["boot", "periodic", "oled_lost", "oled_recovered", "request"];
+const CRASH_SOURCES: readonly CrashSource[] = ["gps_decel", "impact", "simulated"];
+
+/** Required non-negative integer. free_ram may legitimately be small but never negative. */
+function readRequiredInteger(o: Record<string, unknown>, key: string): number {
+  const value = o[key];
+  if (typeof value !== "number" || !Number.isInteger(value) || value < 0) fail(`invalid ${key}`);
+  return value;
+}
+
+function parseDiag(o: Record<string, unknown>, device: string | null, fw: string | null): DiagMessage {
+  const event = DIAG_EVENTS.find((e) => e === o.event);
+  if (event === undefined) fail("invalid event");
+  const oled = o.oled;
+  if (oled !== "ok" && oled !== "missing") fail("invalid oled");
+
+  let i2c_err: number | null = null;
+  if (o.i2c_err !== undefined && o.i2c_err !== null) {
+    const code = o.i2c_err;
+    if (typeof code !== "number" || !Number.isInteger(code) || code < 0 || code > 5) fail("invalid i2c_err");
+    i2c_err = code;
+  }
+
+  // Optional: firmware before 1.2.0 has no IMU field.
+  let imu: DiagMessage["imu"] = null;
+  if (o.imu !== undefined && o.imu !== null) {
+    if (o.imu !== "ok" && o.imu !== "none") fail("invalid imu");
+    imu = o.imu;
+  }
+
+  return {
+    type: "diag",
+    device,
+    fw,
+    event,
+    oled,
+    gps_chars: readRequiredInteger(o, "gps_chars"),
+    gps_ok: readRequiredInteger(o, "gps_ok"),
+    gps_bad: readRequiredInteger(o, "gps_bad"),
+    uptime_s: readRequiredInteger(o, "uptime_s"),
+    free_ram: readRequiredInteger(o, "free_ram"),
+    i2c_err,
+    imu,
+  };
+}
+
+function parseEvent(o: Record<string, unknown>, device: string | null, fw: string | null): EventMessage {
+  if (o.event === "crash_cancelled") {
+    return { type: "event", event: "crash_cancelled", device, fw, id: readEventId(o) };
+  }
+  if (o.event !== "crash") return fail("invalid event");
+
+  const id = readEventId(o);
+  const source = CRASH_SOURCES.find((s) => s === o.source);
+  if (source === undefined) fail("invalid source");
+
+  // A position is both coordinates or neither; half a position is corrupt.
+  const hasLat = o.lat !== undefined && o.lat !== null;
+  const hasLon = o.lon !== undefined && o.lon !== null;
+  if (hasLat !== hasLon) fail("lat and lon must be given together");
+
+  return {
+    type: "event",
+    event: "crash",
+    device,
+    fw,
+    id,
+    source,
+    speed_before: readOptionalNumber(o, "speed_before", false, MAX_SPEED_KMPH),
+    speed_after: readOptionalNumber(o, "speed_after", false, MAX_SPEED_KMPH),
+    peak_g: readOptionalNumber(o, "peak_g", false, MAX_PEAK_G),
+    lat: hasLat ? readCoordinate(o, "lat", 90) : null,
+    lon: hasLon ? readCoordinate(o, "lon", 180) : null,
+  };
+}
+
+function parseAck(o: Record<string, unknown>, device: string | null, fw: string | null): AckMessage {
+  const cmd = o.cmd;
+  if (typeof cmd !== "string" || cmd.length === 0 || cmd.length > MAX_TEXT_LENGTH) fail("invalid cmd");
+  if (typeof o.ok !== "boolean") fail("invalid ok");
+  return {
+    type: "ack",
+    device,
+    fw,
+    cmd,
+    ok: o.ok,
+    error: readOptionalText(o, "error", MAX_ACK_TEXT_LENGTH),
+    info: readOptionalText(o, "info", MAX_ACK_TEXT_LENGTH),
   };
 }
 
@@ -81,6 +229,15 @@ function parseFields(o: Record<string, unknown>): Telemetry {
   }
   if (type === "gps") {
     return parseGps(o, device, fw);
+  }
+  if (type === "diag") {
+    return parseDiag(o, device, fw);
+  }
+  if (type === "event") {
+    return parseEvent(o, device, fw);
+  }
+  if (type === "ack") {
+    return parseAck(o, device, fw);
   }
   return fail("unknown message type");
 }

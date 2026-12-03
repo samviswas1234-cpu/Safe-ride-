@@ -32,8 +32,10 @@ export function useSimulatedFix(active: boolean): SimulatedSample | null {
         lon: SIM_CENTER.lon + 0.0002 * Math.cos(step / 5),
         speed_kmph: 3 + Math.random() * 2,
         satellites: 7,
+        sats_view: 9,
         hdop: 1.2,
         age_ms: 0,
+        sim: true,
       };
       setSample({ gps, at: Date.now() });
     };

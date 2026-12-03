@@ -225,3 +225,6 @@ __marimo__/
 
 # Supabase CLI temp folder
 supabase/.temp/
+
+# Local SafeRide account login + serial captures (scripts/setup-account.ts, capture-serial.ps1)
+.saferide/

@@ -8,7 +8,7 @@ export const serialSupported: boolean = typeof navigator !== "undefined" && "ser
 
 export interface SerialOptions {
   onTelemetry: (telemetry: Telemetry) => void;
-  /** error is null when there is nothing to report (for example, the user cancelled the picker). */
+  /** error is null when there is nothing to report. */
   onStatus: (status: ConnectionStatus, error: string | null) => void;
 }
 
@@ -16,17 +16,24 @@ export interface SerialConnection {
   supported: boolean;
   connect: () => Promise<void>;
   disconnect: () => Promise<void>;
+  /** Writes text to the open port. Resolves to an error message, or null when written. */
+  send: (text: string) => Promise<string | null>;
 }
 
-/** Maps a Web Serial failure to a readable message. Returns null when the user simply cancelled. */
-function describeSerialError(err: unknown): string | null {
+/** Maps a Web Serial failure to an actionable message. */
+function describeSerialError(err: unknown): string {
   const name = err instanceof DOMException ? err.name : "";
-  if (name === "NotFoundError") return null;
-  if (name === "NetworkError") {
-    return "Could not open the port. Another program (for example the Arduino Serial Monitor) may be using it. Close it and try again.";
+  const text = err instanceof Error ? err.message : String(err);
+  if (name === "NotFoundError") {
+    return 'No port was selected. The board may be listed as "USB-SERIAL CH340 (COMx)" (UNO clones) or "Arduino Uno (COMx)". Pick that entry. If the list is empty, check the USB cable carries data and the CH340 driver is installed.';
   }
-  if (name === "InvalidStateError") return "The port is already open. Disconnect first, then reconnect.";
-  return err instanceof Error ? err.message : String(err);
+  if (name === "InvalidStateError" || name === "NetworkError" || /Failed to open serial port/i.test(text)) {
+    return "Could not open the port. Another program (Arduino IDE Serial Monitor, another tab, a terminal) is probably using it. Close it and try again.";
+  }
+  if (name === "SecurityError") {
+    return "Web Serial is blocked. Serve the page over HTTPS or from localhost (not file://).";
+  }
+  return text;
 }
 
 /**
@@ -55,10 +62,9 @@ async function releasePort(
  * Web Serial connection to the Arduino.
  *
  * connect() must be called directly from a click handler: requestPort() needs a
- * user gesture. Keep it as the first await in the chain.
+ * user gesture. Only the fast getPorts() lookup may come before it.
  *
  * TODO: expose the selected port's getInfo() (USB vendor/product IDs) to the UI.
- * TODO: add a reconnect-on-refresh path that reuses getPorts() after a user has granted access.
  */
 export function useSerialConnection(options: SerialOptions): SerialConnection {
   const optionsRef = useRef(options);
@@ -128,17 +134,17 @@ export function useSerialConnection(options: SerialOptions): SerialConnection {
     }
     if (portRef.current) return;
 
-    // Must stay the first await so requestPort() runs inside the click gesture.
-    const requestPromise = navigator.serial.requestPort();
     optionsRef.current.onStatus("connecting", null);
 
     let port: SerialPort;
     try {
-      port = await requestPromise;
+      // Reuse a single previously granted port (no chooser). getPorts() resolves
+      // quickly, so the click's transient activation is still valid for requestPort().
+      const granted = await navigator.serial.getPorts();
+      port = granted.length === 1 ? granted[0] : await navigator.serial.requestPort();
       await port.open({ baudRate: SERIAL_BAUD_RATE });
     } catch (err) {
-      const message = describeSerialError(err);
-      optionsRef.current.onStatus(message ? "error" : "disconnected", message);
+      optionsRef.current.onStatus("error", describeSerialError(err));
       return;
     }
 
@@ -151,6 +157,20 @@ export function useSerialConnection(options: SerialOptions): SerialConnection {
     const port = portRef.current;
     if (port) await teardown(port, null);
   }, [teardown]);
+
+  const send = useCallback(async (text: string): Promise<string | null> => {
+    const port = portRef.current;
+    if (!port?.writable) return "Not connected to the device.";
+    const writer = port.writable.getWriter();
+    try {
+      await writer.write(new TextEncoder().encode(text));
+      return null;
+    } catch (err) {
+      return err instanceof Error ? err.message : String(err);
+    } finally {
+      writer.releaseLock();
+    }
+  }, []);
 
   // Handle the browser's "disconnect" event (cable pulled, device removed).
   useEffect(() => {
@@ -172,5 +192,5 @@ export function useSerialConnection(options: SerialOptions): SerialConnection {
     };
   }, [disconnect]);
 
-  return { supported: serialSupported, connect, disconnect };
+  return { supported: serialSupported, connect, disconnect, send };
 }

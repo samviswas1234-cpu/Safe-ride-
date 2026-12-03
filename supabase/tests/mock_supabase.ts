@@ -24,10 +24,15 @@ class Query {
   private patch: Row = {};
   private conflict = "";
   private countHead = false;
-  private single = false;
+  private wantOne = false;
   private returning = false;
+  private orderBy: { col: string; ascending: boolean } | null = null;
+  private max = Infinity;
   constructor(private table: string) {}
-  maybeSingle() { this.single = true; return this; }
+  maybeSingle() { this.wantOne = true; return this; }
+  single() { this.wantOne = true; return this; }
+  order(col: string, opts?: { ascending?: boolean }) { this.orderBy = { col, ascending: opts?.ascending ?? true }; return this; }
+  limit(n: number) { this.max = n; return this; }
   select(_cols?: string, opts?: { count?: string; head?: boolean }) {
     if (opts?.head) this.countHead = true;
     this.returning = true;
@@ -46,15 +51,29 @@ class Query {
   private run() {
     const rows = (db.tables[this.table] ??= []);
     if (this.mode === "insert") {
-      rows.push({ id: rows.length + 1, attempted_at: new Date().toISOString(), ...this.patch });
-      return { data: null, error: null };
+      const row = { id: rows.length + 1, attempted_at: new Date().toISOString(), ...this.patch };
+      rows.push(row);
+      // insert(...).select(...).single() returns the stored row, as PostgREST does.
+      if (!this.returning) return { data: null, error: null };
+      return { data: this.wantOne ? { ...row } : [{ ...row }], error: null };
     }
     if (this.mode === "upsert") {
       const existing = rows.find((r) => r[this.conflict] === this.patch[this.conflict]);
       if (existing) Object.assign(existing, this.patch); else rows.push({ ...this.patch });
       return { data: null, error: null };
     }
-    const hit = rows.filter((r) => this.filters.every((f) => match(r, f)));
+    let hit = rows.filter((r) => this.filters.every((f) => match(r, f)));
+    if (this.orderBy && this.mode === "select") {
+      const { col, ascending } = this.orderBy;
+      // Ties (same created_at) fall back to insertion order, so "newest" is the last inserted.
+      const order = hit.map((r, i) => ({ r, i })).sort((a, b) => {
+        const x = String(a.r[col] ?? ""), y = String(b.r[col] ?? "");
+        return (x < y ? -1 : x > y ? 1 : a.i - b.i);
+      });
+      if (!ascending) order.reverse();
+      hit = order.map((o) => o.r);
+    }
+    if (this.mode === "select" && this.max !== Infinity) hit = hit.slice(0, this.max);
     if (this.mode === "delete") {
       db.tables[this.table] = rows.filter((r) => !hit.includes(r));
       return { data: null, error: null };
@@ -63,10 +82,10 @@ class Query {
       hit.forEach((r) => Object.assign(r, this.patch));
       if (!this.returning) return { data: null, error: null };
       const out = hit.map((r) => ({ ...r }));
-      return { data: this.single ? (out[0] ?? null) : out, error: null };
+      return { data: this.wantOne ? (out[0] ?? null) : out, error: null };
     }
     if (this.countHead) return { data: null, count: hit.length, error: null };
-    return { data: this.single ? (hit[0] ?? null) : hit, error: null };
+    return { data: this.wantOne ? (hit[0] ?? null) : hit, error: null };
   }
   then<T>(res: (v: unknown) => T, rej?: (e: unknown) => T) {
     return Promise.resolve(this.run()).then(res, rej);

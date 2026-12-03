@@ -3,6 +3,9 @@
 
 export const SERIAL_BAUD_RATE = 115200;
 
+/** Host command that cancels an active crash alert on the device. */
+export const CANCEL_COMMAND = "cancel()\n";
+
 /** Longest accepted line in characters, excluding the line terminator. */
 export const MAX_LINE_LENGTH = 512;
 
@@ -26,8 +29,12 @@ export interface GpsFixMessage extends MessageBase {
   lon: number;
   speed_kmph: number | null;
   satellites: number | null;
+  /** Satellites in view (firmware 1.2.0+). Null on older firmware. */
+  sats_view: number | null;
   hdop: number | null;
   age_ms: number | null;
+  /** True when the firmware says this reading is simulated, not from the GPS module. */
+  sim: boolean;
 }
 
 /** GPS sentence without a position. lat, lon and speed_kmph are absent. */
@@ -35,13 +42,71 @@ export interface GpsNoFixMessage extends MessageBase {
   type: "gps";
   fix: false;
   satellites: number | null;
+  sats_view: number | null;
   hdop: number | null;
   age_ms: number | null;
+  sim: boolean;
 }
 
 export type GpsTelemetry = GpsFixMessage | GpsNoFixMessage;
 
-export type Telemetry = StatusMessage | GpsTelemetry;
+/** "request" is the reply to a host status() command (firmware 1.2.0+). */
+export type DiagEvent = "boot" | "periodic" | "oled_lost" | "oled_recovered" | "request";
+
+/** Diagnostics from firmware 1.1.0+. Not a reading: never forwarded to the backend. */
+export interface DiagMessage extends MessageBase {
+  type: "diag";
+  event: DiagEvent;
+  oled: "ok" | "missing";
+  /** Bytes received from the GPS since boot. */
+  gps_chars: number;
+  /** NMEA sentences with a valid checksum. */
+  gps_ok: number;
+  /** NMEA sentences that failed the checksum. */
+  gps_bad: number;
+  uptime_s: number;
+  free_ram: number;
+  /** Wire.endTransmission() code (2..5) when the OLED is missing; otherwise null. */
+  i2c_err: number | null;
+  /** Impact sensor state (firmware 1.2.0+). Null on older firmware. */
+  imu: "ok" | "none" | null;
+}
+
+export type CrashSource = "gps_decel" | "impact" | "simulated";
+
+/** The device detected (or simulated) a possible crash. */
+export interface CrashEventMessage extends MessageBase {
+  type: "event";
+  event: "crash";
+  /** Per-boot counter, 0..65535. Pairs a crash with its crash_cancelled. */
+  id: number;
+  source: CrashSource;
+  speed_before: number | null;
+  speed_after: number | null;
+  peak_g: number | null;
+  lat: number | null;
+  lon: number | null;
+}
+
+/** The rider (or a host command) cancelled the crash with this id. */
+export interface CrashCancelledMessage extends MessageBase {
+  type: "event";
+  event: "crash_cancelled";
+  id: number;
+}
+
+export type EventMessage = CrashEventMessage | CrashCancelledMessage;
+
+/** Reply to a host command. */
+export interface AckMessage extends MessageBase {
+  type: "ack";
+  cmd: string;
+  ok: boolean;
+  error: string | null;
+  info: string | null;
+}
+
+export type Telemetry = StatusMessage | GpsTelemetry | DiagMessage | EventMessage | AckMessage;
 
 /**
  * Splits a stream of decoded text into complete lines.

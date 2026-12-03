@@ -71,6 +71,34 @@ Deno.test("bad coordinates and numbers rejected", async () => {
   rejected(await send({ ...GPS, fw: "x".repeat(33) }));
 });
 
+Deno.test("simulated readings are rejected and nothing is stored", async () => {
+  reset({ store_history: true });
+  for (const t of [GPS, { ...GPS, fix: false, satellites: 0 }]) {
+    const r = await send({ ...t, sats_view: 9, sim: true });
+    assertEquals(r.status, 200);
+    assertEquals(r.body, { success: false, error: "Simulated readings are not stored." });
+  }
+  assertEquals(db.tables.device_status.length, 0);
+  assertEquals(db.tables.gps_readings.length, 0);
+  assertEquals(db.tables.devices[0].last_seen_at, null);
+  rejected(await send({ ...GPS, sim: "true" })); // sim must be a boolean
+  // An explicit sim:false is a real reading.
+  assertEquals((await send({ ...GPS, sim: false })).body.success, true);
+});
+
+Deno.test("sats_view is accepted when valid and rejected when not", async () => {
+  reset();
+  const ok = await send({ ...GPS, sats_view: 9 });
+  assertEquals(ok.body.success, true);
+  assertEquals("sats_view" in status(), false); // validated, not stored
+  assertEquals((await send({ ...GPS, sats_view: null })).body.success, true);
+  assertEquals((await send({ ...GPS, sats_view: 0 })).body.success, true);
+  reset();
+  rejected(await send({ ...GPS, sats_view: -1 }));
+  rejected(await send({ ...GPS, sats_view: 2.5 }));
+  rejected(await send({ ...GPS, sats_view: "9" }));
+});
+
 Deno.test("valid fix updates status, last_seen_at and firmware_version", async () => {
   reset();
   const r = await send({ ...GPS, extra: "ignored" });

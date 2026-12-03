@@ -5,3 +5,6 @@ verify_jwt = true
 
 [functions.ingest-telemetry]
 verify_jwt = true
+
+[functions.report-event]
+verify_jwt = true

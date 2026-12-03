@@ -51,6 +51,7 @@ export function LiveMap({ fix, simulated, stale, fixAgeSeconds }: Props) {
             </>
           )}
         </MapContainer>
+        {fix && simulated && <span className="sim-badge">SIMULATED</span>}
         {!fix && <div className="map-overlay">Waiting for a valid GPS fix. No position shown yet.</div>}
         {fix && (
           <p className="map-caption">

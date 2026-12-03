@@ -29,11 +29,16 @@ function parseTelemetry(t: unknown) {
   if (!t || typeof t !== "object" || Array.isArray(t)) throw new Invalid("telemetry must be an object.");
   const o = t as Record<string, unknown>;
   if (o.type !== "gps") throw new Invalid('Only telemetry of type "gps" is accepted.');
+  // Simulated readings must never look like real positions in the account's data.
+  if (o.sim !== undefined && typeof o.sim !== "boolean") throw new Invalid("Invalid sim.");
+  if (o.sim === true) throw new Invalid("Simulated readings are not stored.");
   if (typeof o.fix !== "boolean") throw new Invalid("fix must be true or false.");
   if (o.fw !== undefined && o.fw !== null && (typeof o.fw !== "string" || o.fw.length > 32)) {
     throw new Invalid("Invalid fw.");
   }
   const satellites = optNum(o, "satellites", true);
+  // Satellites in view (firmware 1.2.0+). Validated, but there is no column for it yet.
+  optNum(o, "sats_view", true);
   const hdop = optNum(o, "hdop");
   const age = optNum(o, "age_ms");
   const speed = optNum(o, "speed_kmph");
