@@ -1,76 +1,80 @@
-import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
+import { createClient } from "npm:@supabase/supabase-js@2.120.0";
 
-const corsHeaders = {
+const cors = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
   "Access-Control-Allow-Methods": "POST, OPTIONS",
 };
+const MAX_FAILURES = 5;
+const WINDOW_MS = 15 * 60 * 1000;
 
-// Always HTTP 200 for app-level errors so supabase-js passes the body through to the dashboard.
-const json = (body: unknown, status = 200) =>
-  new Response(JSON.stringify(body), {
-    status,
-    headers: { ...corsHeaders, "Content-Type": "application/json" },
-  });
+// Always HTTP 200: supabase-js functions.invoke drops the body on non-2xx.
+const reply = (body: Record<string, unknown>) =>
+  new Response(JSON.stringify(body), { status: 200, headers: { ...cors, "Content-Type": "application/json" } });
+const fail = (error: string) => reply({ success: false, error });
 
-async function sha256(value: string): Promise<string> {
-  const hash = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value));
-  return Array.from(new Uint8Array(hash)).map((b) => b.toString(16).padStart(2, "0")).join("");
+async function sha256Hex(value: string) {
+  const d = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value));
+  return Array.from(new Uint8Array(d)).map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 
-const MAX_FAILURES = 5;
-const WINDOW_MINUTES = 15;
+Deno.serve(async (req: Request) => {
+  if (req.method === "OPTIONS") return new Response("ok", { headers: cors });
+  if (req.method !== "POST") return fail("Use POST.");
 
-Deno.serve(async (req) => {
-  if (req.method === "OPTIONS") return new Response("ok", { headers: corsHeaders });
-  if (req.method !== "POST") return json({ success: false, error: "POST required" }, 405);
+  try {
+    const admin = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!, {
+      auth: { persistSession: false },
+    });
+    const authHeader = req.headers.get("Authorization") || "";
+    const jwt = authHeader.replace(/^Bearer\s+/i, "");
+    if (!jwt || jwt === authHeader) return fail("Sign in first.");
+    const { data: userData, error: userError } = await admin.auth.getUser(jwt);
+    if (userError || !userData.user) return fail("Your session is invalid. Please sign in again.");
+    const userId = userData.user.id;
 
-  const url = Deno.env.get("SUPABASE_URL");
-  const serviceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
-  if (!url || !serviceKey) return json({ success: false, error: "Backend is not configured" }, 500);
+    let body: { code?: unknown } = {};
+    try { body = await req.json(); } catch { return fail("Invalid request."); }
 
-  const jwt = (req.headers.get("authorization") ?? "").replace(/^Bearer\s+/i, "");
-  if (!jwt) return json({ success: false, error: "Sign in first" }, 401);
+    // Rate limit: max 5 failed attempts per user per 15 minutes.
+    const since = new Date(Date.now() - WINDOW_MS).toISOString();
+    const { count, error: countError } = await admin.from("pairing_attempts")
+      .select("id", { count: "exact", head: true }).eq("user_id", userId).gte("attempted_at", since);
+    if (countError) return fail("Pairing is temporarily unavailable. Try again later.");
+    if ((count ?? 0) >= MAX_FAILURES) return fail("Too many failed attempts. Wait 15 minutes and try again.");
 
-  const supabase = createClient(url, serviceKey, { auth: { persistSession: false } });
-  const { data: userData, error: userError } = await supabase.auth.getUser(jwt);
-  if (userError || !userData.user) return json({ success: false, error: "Sign in first" }, 401);
-  const userId = userData.user.id;
+    const recordFailure = () => admin.from("pairing_attempts").insert({ user_id: userId });
 
-  let body: Record<string, unknown>;
-  try { body = await req.json(); } catch { return json({ success: false, error: "Invalid JSON" }, 400); }
-  const code = String(body.code ?? "").trim().toLowerCase();
-  if (code.length < 8 || code.length > 64) return json({ success: false, error: "Invalid pairing code" });
+    const code = (typeof body.code === "string" ? body.code : "").trim().toLowerCase();
+    if (!/^[a-f0-9]{32}$/.test(code)) {
+      await recordFailure();
+      return fail("Enter the 32-character pairing code.");
+    }
+    const hash = await sha256Hex(code);
 
-  // Rate limit failed attempts per user.
-  const since = new Date(Date.now() - WINDOW_MINUTES * 60_000).toISOString();
-  const { count } = await supabase.from("pairing_attempts")
-    .select("id", { count: "exact", head: true })
-    .eq("user_id", userId).gte("attempted_at", since);
-  if ((count ?? 0) >= MAX_FAILURES) {
-    return json({ success: false, error: "Too many attempts. Try again in 15 minutes." }, 429);
+    // 1. Atomically consume the code.
+    const now = new Date().toISOString();
+    const { data: claim, error: claimError } = await admin.from("device_claim_codes")
+      .update({ used_at: now }).eq("code_hash", hash).is("used_at", null).gt("expires_at", now)
+      .select("id, device_id").maybeSingle();
+    if (claimError) return fail("Pairing failed. Please try again.");
+    if (!claim) {
+      await recordFailure();
+      return fail("Pairing code is invalid, expired, or already used.");
+    }
+
+    // 2. Claim the device; undo step 1 if that fails.
+    const { data: device, error: deviceError } = await admin.from("devices")
+      .update({ owner_user_id: userId, claimed_at: now })
+      .eq("id", claim.device_id).is("owner_user_id", null).eq("is_active", true)
+      .select("id, display_name").maybeSingle();
+    if (deviceError || !device) {
+      await admin.from("device_claim_codes").update({ used_at: null }).eq("id", claim.id);
+      return fail("This device is already linked to an account or is inactive. Contact the project owner.");
+    }
+
+    return reply({ success: true, device_id: device.id, display_name: device.display_name });
+  } catch (_e) {
+    return fail("Unexpected server error. Please try again.");
   }
-
-  // Atomic claim: only succeeds if the device is unowned and the code is unexpired.
-  const now = new Date().toISOString();
-  const { data: claimed, error: claimError } = await supabase.from("devices")
-    .update({
-      owner_user_id: userId,
-      claimed_at: now,
-      pairing_code_hash: null,
-      pairing_expires_at: null,
-    })
-    .eq("pairing_code_hash", await sha256(code))
-    .is("owner_user_id", null)
-    .eq("is_active", true)
-    .gt("pairing_expires_at", now)
-    .select("id,display_name");
-  if (claimError) return json({ success: false, error: "Could not link device" }, 500);
-
-  if (!claimed || claimed.length === 0) {
-    await supabase.from("pairing_attempts").insert({ user_id: userId });
-    return json({ success: false, error: "Invalid or expired pairing code" });
-  }
-
-  return json({ success: true, display_name: claimed[0].display_name });
 });

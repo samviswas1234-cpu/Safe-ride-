@@ -1,67 +1,59 @@
-# SafeRide backend setup (Supabase)
+# SafeRide backend (Supabase)
 
-This adds backend source files only. It does not change the existing website design and does not deploy anything automatically.
+Architecture: the signed-in laptop browser reads the Arduino over Web Serial and forwards each GPS line to the `ingest-telemetry` function. No device token, no Python bridge. Deploying is a manual step; nothing here deploys automatically.
 
-## 1. Create the database schema
-In Supabase Dashboard → SQL Editor, open and run:
-- `supabase/migrations/202611300001_saferide_backend.sql` 
+## 1. Database
+In the SQL Editor, run in order:
+1. `supabase/migrations/202611300001_saferide_backend.sql`
+2. `supabase/migrations/202612030002_architecture_v1.sql` (idempotent, non-destructive)
 
-The schema creates devices, hashed device credentials, GPS readings, and test-event storage. Row Level Security prevents public reads and direct client writes.
-
-## 2. Create a demo device
-In SQL Editor, create a device:
+Create a device if needed:
 ```sql
 insert into public.devices (device_code, display_name)
-values ('SR-DEMO-001', 'SafeRide classroom prototype')
-on conflict (device_code) do nothing;
+values ('SR-DEMO-001', 'SafeRide classroom prototype') on conflict (device_code) do nothing;
 ```
 
-Generate a long random device token privately (at least 32 random characters). Never publish it in GitHub or the website. Hash it in SQL:
+## 2. Pairing code
+Generate a code, then store only its hash (the snippet is also at the bottom of the migration):
 ```sql
-insert into public.device_tokens (device_id, token_hash)
-select id,
-       encode(extensions.digest('PASTE_YOUR_PRIVATE_RANDOM_TOKEN_HERE', 'sha256'), 'hex')
-from public.devices
-where device_code = 'SR-DEMO-001'
-on conflict (device_id) do update set token_hash = excluded.token_hash;
+select encode(extensions.gen_random_bytes(16), 'hex');   -- the 32-hex-char code
+insert into public.device_claim_codes(device_id, code_hash, expires_at)
+select id, encode(extensions.digest(lower('<code>'), 'sha256'), 'hex'), now() + interval '7 days'
+from public.devices where device_code = 'SR-DEMO-001' and owner_user_id is null;
 ```
-Keep the original token private; the hardware sender will need it.
+Never commit codes. Codes are single-use.
 
-## 3. Deploy the GPS ingestion Edge Function
-Install Supabase CLI, sign in, link this project, then set the server secret and deploy:
-```sh
-supabase login
-supabase link --project-ref YOUR_PROJECT_REF
-supabase secrets set SUPABASE_SERVICE_ROLE_KEY=YOUR_SERVICE_ROLE_KEY
-supabase functions deploy ingest-gps
+## 3. Deploy (manual)
 ```
-The Supabase project URL is supplied to the function automatically in hosted Edge Functions. Never put the service-role key in browser code, Arduino code, or GitHub.
-
-## 3b. Device pairing (claim-device)
-Run `supabase/migrations/202612030001_device_pairing.sql`, then deploy the function:
-```sh
 supabase functions deploy claim-device
+supabase functions deploy ingest-telemetry
+supabase functions delete ingest-gps     # old device-token upload path, now replaced
 ```
-Provision a one-time code for an unowned device (use the commented SQL at the bottom of the migration with a long random code, e.g. 12+ characters). Only the hash is stored; give the plaintext code to the owner once. They enter it on the dashboard after signing in. Codes are single-use, expire after the chosen window, and are rate-limited to 5 failed attempts per 15 minutes per user.
+`device_tokens` is no longer used; the table is left in place.
 
-## 4. Request format
-POST to `https://YOUR_PROJECT_REF.supabase.co/functions/v1/ingest-gps`
-Header: `Content-Type: application/json`
-Header: `x-device-token: YOUR_PRIVATE_DEVICE_TOKEN`
-Body:
+## 4. Function contracts
+Both need `Authorization: Bearer <user JWT>` (supabase-js `functions.invoke` adds it). Every outcome is HTTP 200 with `{success:false, error:"..."}` or `{success:true, ...}`, so `invoke` never hides the message behind a non-2xx error.
+
+**claim-device** — `{ "code": "<32 hex chars, case/spaces ignored>" }`
+-> `{ success:true, device_id, display_name }`. Max 5 failed attempts per user per 15 minutes. Inactive or already-owned devices are refused and the code stays usable.
+
+**ingest-telemetry** — `{ "device_id": "<uuid>", "telemetry": { ...one Arduino "gps" line } }`
 ```json
-{
-  "device_code": "SR-DEMO-001",
-  "latitude": 0.0,
-  "longitude": 0.0,
-  "accuracy_m": 10,
-  "recorded_at": "2026-11-30T12:00:00Z"
-}
+{"device_id":"<uuid>","telemetry":{"device":"SafeRide-UNO","fw":"1.0.0","type":"gps","fix":true,"lat":8.7642,"lon":78.1348,"speed_kmph":0.8,"satellites":7,"hdop":1.2,"age_ms":450}}
 ```
-Use only test coordinates until the prototype is fully tested. The endpoint accepts HTTPS requests, validates the per-device token, stores readings, and updates last_seen_at.
+-> `{ success:true, received_at, fix, stored_history }`. The caller must own an active device. Only `type:"gps"` is accepted; a "fix" older than 2000 ms is stored as `fix:false` with no coordinates. The latest state is upserted into `device_status`; `devices.last_seen_at` and `firmware_version` are updated.
 
-## 5. Online/offline status
-The device is online when its last_seen_at is within the chosen heartbeat window (for example, 2 minutes); otherwise show offline. Do not treat a GPS fix as proof that emergency alerts or crash detection work.
+## 5. History (opt-in)
+Off by default. Enable per device:
+```sql
+update public.devices set store_history = true, history_retention_days = 7 where device_code = 'SR-DEMO-001';
+```
+Valid fixes are then appended to `gps_readings`, and rows older than `history_retention_days` (1-90) are deleted on each write.
 
-## 6. Remaining integration
-The current GitHub Pages site still needs its dashboard wired to authenticated, owner-scoped reads. Do not expose GPS coordinates to anonymous visitors. The Arduino/laptop/phone data bridge and ESP32-CAM transport must also be implemented and tested before claiming live hardware connectivity.
+## 6. Privacy
+- Default: only the latest state (`device_status`, one row per device) is kept; no location history.
+- `anon` has no access to any table; owners can only `select` their own `device_status`, `gps_readings` and devices. All writes go through the functions using the service-role key.
+- `device_claim_codes` and `pairing_attempts` are not readable by clients; codes are stored as SHA-256 hashes.
+
+## Tests
+See `supabase/tests/README.md`.

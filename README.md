@@ -1,41 +1,71 @@
 # SafeRide
 
-A laptop-connected GPS monitoring prototype using Arduino UNO, NEO-6M GPS, and an OLED display.
+For a safer future.
 
-## Project pages and source
+SafeRide is a **prototype**. It is not a certified vehicle safety or emergency-response device. Do not use it while riding. A passenger or stationary operator should handle the dashboard. GPS can be inaccurate, delayed, or unavailable, so always check the fix age.
 
-- `index.html` — existing SafeRide project homepage (preserved).
-- `gps.html` — live GPS dashboard using browser Web Serial.
-- `firmware/saferide_uno.ino` — Arduino UNO firmware for GPS parsing, OLED status, and JSON serial telemetry.
-- `docs/ARCHITECTURE.md` — system architecture and operating limitations.
-- `.github/workflows/pages.yml` — GitHub Pages deployment workflow.
+## What it does
 
-## Hardware baseline
+An Arduino UNO reads a NEO-6M GPS module and prints one JSON line per reading over USB. A browser dashboard reads that serial stream with Web Serial and shows the latest valid position on a map. Supabase is the backend for optional forwarding and device pairing.
 
-- Arduino UNO
-- NEO-6M GPS breakout
-- I2C SSD1306 OLED (firmware assumes 128x64 at address 0x3C; verify the actual display)
-- USB Type-B to Type-C **data** cable
-- Laptop with desktop Chrome or Edge
+## Data path
 
-GPS TX connects to UNO D2; GPS GND to UNO GND. OLED SDA/SCL connect to A4/A5. Confirm the voltage requirements printed on the exact modules before powering them.
+From `docs/ARCHITECTURE.md` section 9:
 
-## Arduino setup
+```
+NEO-6M GPS -> Arduino UNO -> USB cable -> Laptop -> Browser Web Serial API -> SafeRide Dashboard -> Map and telemetry display
+```
 
-Install these Arduino IDE libraries:
-- TinyGPSPlus
-- U8g2
+Optional, opt-in path once the backend stages are complete:
 
-Open `firmware/saferide_uno.ino`, select the correct UNO board and port, then upload. GPS input is configured for 9600 baud; USB telemetry is 115200 baud. The dashboard expects 115200 baud.
+```
+Dashboard -> Supabase edge function (ingest-telemetry) -> device_status (and gps_readings only if store_history is on)
+```
 
-## Publish with GitHub Pages
+## Repository layout
 
-The included Actions workflow deploys the repository root on pushes to `main`. In the repository, open **Settings → Pages** and select **GitHub Actions** as the build/deployment source if it is not already selected. After the workflow succeeds, open the published site and append `gps.html` to the site URL to open the live GPS console.
+| Path | Contents |
+| --- | --- |
+| `firmware/` | Arduino UNO sketch (`saferide_uno/`) and its setup notes |
+| `frontend/` | Vite + React + TypeScript dashboard (Web Serial, Leaflet map) |
+| `supabase/` | Backend: migrations, edge functions (`claim-device`, `ingest-telemetry`), tests |
+| `docs/` | `ARCHITECTURE.md` (system design), `TEST_PLAN.md` (test checklist), `FUTURE_CHANGES.md` (planned work) |
+| `gps.html` | Standalone live GPS console (Web Serial + Leaflet). Works today, no build step. |
+| `index.html` | Legacy static site, links to `gps.html`. The `frontend/` app will replace both. |
 
-The dashboard requires a secure HTTPS page (or localhost) and a compatible desktop Chromium browser. Click **Connect Arduino** and select the UNO serial port.
+## Quick start
 
-## Limitations and safety
+### Firmware
 
-The UNO has no built-in Wi-Fi or cellular connection. The laptop is the bridge between the Arduino and website; live tracking stops when the laptop or serial connection is disconnected. GPS can be delayed or unavailable indoors. The prototype is not a certified vehicle safety or emergency-response system. Do not operate the dashboard while riding.
+See [`firmware/saferide_uno/README.md`](firmware/saferide_uno/README.md) for board selection, libraries, and upload steps.
 
-Location data is processed in the browser and is not sent to a cloud backend by this project.
+### Live GPS console (works now)
+
+Open `gps.html` from the published GitHub Pages site (or `localhost`) in desktop Chrome or Edge, click **Connect Arduino**, and pick the UNO's serial port. It reads the firmware's JSON lines directly and stores nothing.
+
+### Dashboard (frontend, in progress)
+
+Requirements: desktop **Chrome or Edge** (Web Serial is not available in other browsers). Serve over HTTPS or use `localhost`.
+
+```bash
+cd frontend
+npm install
+npm run dev
+```
+
+Copy `frontend/.env.example` to `frontend/.env.local` and fill in your own Supabase URL and publishable key. Do not commit real keys. The dashboard works without them; only forwarding needs them.
+
+### Backend (Supabase)
+
+See [`supabase/README.md`](supabase/README.md) for migrations, function deployment, and the claim-code workflow.
+
+### Testing
+
+Follow [`docs/TEST_PLAN.md`](docs/TEST_PLAN.md). It covers hardware, firmware, browser, map, recovery, and backend checks.
+
+## Documentation
+
+- [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md): system design, serial protocol, safety notes
+- [`docs/TEST_PLAN.md`](docs/TEST_PLAN.md): end-to-end test checklist
+- [`firmware/saferide_uno/README.md`](firmware/saferide_uno/README.md): firmware setup
+- [`supabase/README.md`](supabase/README.md): backend setup

@@ -1,0 +1,7 @@
+project_id = "saferide"
+
+[functions.claim-device]
+verify_jwt = true
+
+[functions.ingest-telemetry]
+verify_jwt = true
