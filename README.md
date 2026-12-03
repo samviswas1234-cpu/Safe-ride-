@@ -24,8 +24,7 @@ GPS TX connects to UNO D2; GPS GND to UNO GND. OLED SDA/SCL connect to A4/A5. Co
 
 Install these Arduino IDE libraries:
 - TinyGPSPlus
-- Adafruit GFX Library
-- Adafruit SSD1306
+- U8g2
 
 Open `firmware/saferide_uno.ino`, select the correct UNO board and port, then upload. GPS input is configured for 9600 baud; USB telemetry is 115200 baud. The dashboard expects 115200 baud.
 
