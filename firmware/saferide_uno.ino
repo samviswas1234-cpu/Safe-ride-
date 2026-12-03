@@ -1,70 +1,89 @@
 /*
-  SafeRide Arduino UNO + NEO-6M + SSD1306 OLED
-  GPS wiring: module TX -> UNO D2, module GND -> UNO GND.
-  OLED wiring (UNO I2C): SDA -> A4, SCL -> A5, GND -> GND.
-  Check the voltage requirements printed on your exact modules before powering.
-  Libraries: TinyGPSPlus, Adafruit GFX, Adafruit SSD1306.
-  Serial protocol: newline-delimited JSON at 115200 baud.
+  SAFERIDE — Arduino UNO + NEO-6M GPS + I2C OLED
+  Serial output: newline-delimited JSON at 115200 baud.
+  
+  Libraries to install in Arduino IDE:
+    1. TinyGPSPlus by Mikal Hart
+    2. U8g2 by olikraus
+
+  Wiring:
+    GPS TX  -> UNO D2
+    GPS GND -> UNO GND
+    OLED SDA -> UNO A4
+    OLED SCL -> UNO A5
+    OLED GND -> UNO GND
+
+  IMPORTANT:
+    The photo confirms an OLED module, but does not prove its controller.
+    This sketch defaults to the common 128x64 SSD1306 I2C OLED.
+    If the screen stays blank, change OLED_DRIVER below to 1 for SH1106.
+    Verify the module voltage markings before powering it.
 */
 #include <SoftwareSerial.h>
 #include <TinyGPSPlus.h>
 #include <Wire.h>
-#include <Adafruit_GFX.h>
-#include <Adafruit_SSD1306.h>
+#include <U8g2lib.h>
 
-static const uint8_t GPS_RX_PIN = 2; // Connect GPS TX here
-static const uint8_t GPS_TX_PIN = 3; // Not required for one-way GPS reading
-static const uint32_t GPS_BAUD = 9600;
-static const uint32_t USB_BAUD = 115200;
-static const uint8_t OLED_WIDTH = 128;
-static const uint8_t OLED_HEIGHT = 64;
-static const int8_t OLED_RESET = -1;
-static const uint8_t OLED_ADDRESS = 0x3C;
+// 0 = SSD1306 128x64 (default); 1 = SH1106 128x64
+#define OLED_DRIVER 0
+
+#if OLED_DRIVER == 0
+U8G2_SSD1306_128X64_NONAME_F_HW_I2C display(U8G2_R0, U8X8_PIN_NONE);
+#else
+U8G2_SH1106_128X64_NONAME_F_HW_I2C display(U8G2_R0, U8X8_PIN_NONE);
+#endif
+
+const uint8_t GPS_RX_PIN = 2; // GPS module TX connects here
+const uint8_t GPS_TX_PIN = 3; // Not needed for one-way GPS reading
+const uint32_t GPS_BAUD = 9600;
+const uint32_t USB_BAUD = 115200;
 
 SoftwareSerial gpsSerial(GPS_RX_PIN, GPS_TX_PIN);
 TinyGPSPlus gps;
-Adafruit_SSD1306 display(OLED_WIDTH, OLED_HEIGHT, &Wire, OLED_RESET);
-bool oledReady = false;
 unsigned long lastTelemetry = 0;
 unsigned long lastDisplay = 0;
 
-void updateDisplay(bool hasFix) {
-  if (!oledReady || millis() - lastDisplay < 500) return;
+void drawStatus(bool fix) {
+  if (millis() - lastDisplay < 500) return;
   lastDisplay = millis();
-  display.clearDisplay();
-  display.setTextColor(SSD1306_WHITE);
-  display.setTextSize(1);
-  display.setCursor(0, 0);
-  display.println(F("SAFERIDE GPS"));
-  display.println(F("----------------"));
-  if (hasFix) {
-    display.print(F("LAT: ")); display.println(gps.location.lat(), 5);
-    display.print(F("LON: ")); display.println(gps.location.lng(), 5);
-    display.print(F("SAT: ")); display.println(gps.satellites.value());
-    display.print(F("SPD: ")); display.print(gps.speed.kmph(), 1); display.println(F(" km/h"));
+  display.clearBuffer();
+  display.setFont(u8g2_font_6x12_tf);
+  display.drawStr(0, 11, "SAFERIDE GPS");
+  display.drawHLine(0, 15, 128);
+  if (fix) {
+    char line[24];
+    dtostrf(gps.location.lat(), 0, 5, line);
+    display.drawStr(0, 29, "LAT:");
+    display.drawStr(30, 29, line);
+    dtostrf(gps.location.lng(), 0, 5, line);
+    display.drawStr(0, 42, "LON:");
+    display.drawStr(30, 42, line);
+    display.drawStr(0, 57, "GPS FIX: VALID");
   } else {
-    display.println(F("Searching GPS..."));
-    display.print(F("Satellites: "));
-    if (gps.satellites.isValid()) display.println(gps.satellites.value());
-    else display.println(F("--"));
+    display.drawStr(0, 32, "Searching GPS...");
+    char sats[20];
+    snprintf(sats, sizeof(sats), "Satellites: %lu",
+             gps.satellites.isValid() ? gps.satellites.value() : 0UL);
+    display.drawStr(0, 49, sats);
   }
-  display.display();
+  display.sendBuffer();
 }
 
-void emitTelemetry(bool hasFix) {
-  Serial.print(F("{\"device\":\"SafeRide-UNO\",\"firmware\":\"1.0.0\",\"type\":\"gps\",\"fix\":"));
-  Serial.print(hasFix ? F("true") : F("false"));
-  if (hasFix) {
-    Serial.print(F(",\"lat\":")); Serial.print(gps.location.lat(), 6);
-    Serial.print(F(",\"lon\":")); Serial.print(gps.location.lng(), 6);
-    Serial.print(F(",\"speed_kmph\":")); Serial.print(gps.speed.kmph(), 2);
+void sendTelemetry(bool fix) {
+  Serial.print(F("{\"device\":\"SafeRide-UNO\",\"firmware\":\"1.1.0\",\"type\":\"gps\",\"fix\":"));
+  Serial.print(fix ? F("true") : F("false"));
+  if (fix) {
+    Serial.print(F(",\"lat\":"));
+    Serial.print(gps.location.lat(), 6);
+    Serial.print(F(",\"lon\":"));
+    Serial.print(gps.location.lng(), 6);
+    Serial.print(F(",\"speed_kmph\":"));
+    Serial.print(gps.speed.kmph(), 2);
   }
   Serial.print(F(",\"satellites\":"));
-  if (gps.satellites.isValid()) Serial.print(gps.satellites.value());
-  else Serial.print(F("0"));
+  Serial.print(gps.satellites.isValid() ? gps.satellites.value() : 0);
   Serial.print(F(",\"age_ms\":"));
-  if (gps.location.isValid()) Serial.print(gps.location.age());
-  else Serial.print(F("99999"));
+  Serial.print(gps.location.isValid() ? gps.location.age() : 99999UL);
   Serial.println(F("}"));
 }
 
@@ -72,25 +91,29 @@ void setup() {
   Serial.begin(USB_BAUD);
   gpsSerial.begin(GPS_BAUD);
   Wire.begin();
-  oledReady = display.begin(SSD1306_SWITCHCAPVCC, OLED_ADDRESS);
-  if (oledReady) {
-    display.clearDisplay();
-    display.setTextColor(SSD1306_WHITE);
-    display.setTextSize(1);
-    display.setCursor(0, 0);
-    display.println(F("SAFERIDE STARTING"));
-    display.display();
-  }
-  delay(300);
+  display.begin();
+  display.setContrast(180);
+  display.clearBuffer();
+  display.setFont(u8g2_font_6x12_tf);
+  display.drawStr(0, 20, "SAFERIDE STARTING");
+  display.drawStr(0, 40, "GPS initialising...");
+  display.sendBuffer();
+  delay(250);
   Serial.println(F("{\"device\":\"SafeRide-UNO\",\"type\":\"status\",\"message\":\"boot\"}"));
 }
 
 void loop() {
-  while (gpsSerial.available()) gps.encode(gpsSerial.read());
-  const bool recentFix = gps.location.isValid() && gps.location.age() < 10000;
-  updateDisplay(recentFix);
-  if (millis() - lastTelemetry >= 1000) {
+  while (gpsSerial.available()) {
+    gps.encode(gpsSerial.read());
+  }
+
+  const bool recentFix =
+      gps.location.isValid() && gps.location.age() < 10000UL;
+
+  drawStatus(recentFix);
+
+  if (millis() - lastTelemetry >= 1000UL) {
     lastTelemetry = millis();
-    emitTelemetry(recentFix);
+    sendTelemetry(recentFix);
   }
 }
