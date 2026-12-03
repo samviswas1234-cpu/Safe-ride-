@@ -49,7 +49,7 @@ export const status = query({
 
 /** Pair a device with a one-time code. Failures are returned as {success:false, error}. */
 export const claim = mutation({
-  args: { code: v.any() },
+  args: { code: v.optional(v.any()) },
   handler: async (ctx, args) => {
     const ownerId = await getOwnerId(ctx);
     if (!ownerId) return fail("Sign in first.");

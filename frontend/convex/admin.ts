@@ -79,7 +79,7 @@ export const releaseDevice = internalMutation({
 
 /** Claim on behalf of a user (for scripts); same logic as devices.claim. */
 export const claimForOwner = internalMutation({
-  args: { ownerId: v.string(), code: v.any() },
+  args: { ownerId: v.string(), code: v.optional(v.any()) },
   handler: async (ctx, args) => await claimHelper(ctx, args.ownerId, args.code),
 });
 

@@ -21,6 +21,7 @@ import type * as lib_report from "../lib/report.js";
 import type * as lib_validate from "../lib/validate.js";
 import type * as migrations from "../migrations.js";
 import type * as telemetry from "../telemetry.js";
+import type * as testHelpers from "../testHelpers.js";
 
 import type {
   ApiFromModules,
@@ -42,6 +43,7 @@ declare const fullApi: ApiFromModules<{
   "lib/validate": typeof lib_validate;
   migrations: typeof migrations;
   telemetry: typeof telemetry;
+  testHelpers: typeof testHelpers;
 }>;
 
 /**
