@@ -16,6 +16,7 @@ eggs/
 .eggs/
 lib/
 !frontend/src/lib/
+!frontend/convex/lib/
 lib64/
 parts/
 sdist/
@@ -228,3 +229,6 @@ supabase/.temp/
 
 # Local SafeRide account login + serial captures (scripts/setup-account.ts, capture-serial.ps1)
 .saferide/
+
+# Clerk user import/export (clerk migrate) writes password hashes here
+.clerk/
