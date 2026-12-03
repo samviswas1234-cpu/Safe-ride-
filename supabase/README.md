@@ -37,6 +37,13 @@ supabase functions deploy ingest-gps
 ```
 The Supabase project URL is supplied to the function automatically in hosted Edge Functions. Never put the service-role key in browser code, Arduino code, or GitHub.
 
+## 3b. Device pairing (claim-device)
+Run `supabase/migrations/202612030001_device_pairing.sql`, then deploy the function:
+```sh
+supabase functions deploy claim-device
+```
+Provision a one-time code for an unowned device (use the commented SQL at the bottom of the migration with a long random code, e.g. 12+ characters). Only the hash is stored; give the plaintext code to the owner once. They enter it on the dashboard after signing in. Codes are single-use, expire after the chosen window, and are rate-limited to 5 failed attempts per 15 minutes per user.
+
 ## 4. Request format
 POST to `https://YOUR_PROJECT_REF.supabase.co/functions/v1/ingest-gps`
 Header: `Content-Type: application/json`
