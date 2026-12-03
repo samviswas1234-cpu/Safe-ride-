@@ -1,0 +1,101 @@
+// Internal functions for the project owner and scripts: run with `npx convex run admin:<name>`.
+// Nothing here is reachable from a browser client.
+import { v } from "convex/values";
+import { internalMutation, internalQuery, type QueryCtx } from "./_generated/server";
+import { claimForOwner as claimHelper } from "./lib/claim";
+import { randomHex, sha256Hex } from "./lib/hash";
+import { ingestForOwner as ingestHelper } from "./lib/ingest";
+
+const DEFAULT_CODE_TTL_MINUTES = 7 * 24 * 60;
+
+/** Create a device (idempotent on deviceCode). Returns its id. */
+export const createDevice = internalMutation({
+  args: { deviceCode: v.string(), displayName: v.optional(v.string()) },
+  handler: async (ctx, args) => {
+    const existing = await ctx.db.query("devices")
+      .withIndex("by_code", (q) => q.eq("deviceCode", args.deviceCode)).first();
+    if (existing) return existing._id as string;
+    const id = await ctx.db.insert("devices", {
+      deviceCode: args.deviceCode,
+      displayName: args.displayName ?? "SafeRide device",
+      isActive: true,
+      storeHistory: false,
+      historyRetentionDays: 7,
+      createdAt: Date.now(),
+    });
+    return id as string;
+  },
+});
+
+async function deviceByCode(ctx: Pick<QueryCtx, "db">, deviceCode: string) {
+  const device = await ctx.db.query("devices")
+    .withIndex("by_code", (q) => q.eq("deviceCode", deviceCode)).first();
+  if (!device) throw new Error(`No device with code ${deviceCode}.`);
+  return device;
+}
+
+/**
+ * Issue a one-time pairing code (16 random bytes as hex). Returns the code once; only its
+ * SHA-256 hash is stored. Refuses owned or inactive devices.
+ */
+export const issueClaimCode = internalMutation({
+  args: { deviceCode: v.string(), ttlMinutes: v.optional(v.number()) },
+  handler: async (ctx, args) => {
+    const device = await deviceByCode(ctx, args.deviceCode);
+    if (device.ownerId !== undefined) throw new Error("Device is already linked to an account.");
+    if (!device.isActive) throw new Error("Device is inactive.");
+    const now = Date.now();
+    const expiresAt = now + (args.ttlMinutes ?? DEFAULT_CODE_TTL_MINUTES) * 60_000;
+    const code = randomHex(16);
+    await ctx.db.insert("claimCodes", {
+      deviceId: device._id,
+      codeHash: await sha256Hex(code),
+      expiresAt,
+      createdAt: now,
+    });
+    return { code, device_id: device._id as string, expires_at: expiresAt };
+  },
+});
+
+/** Activate or deactivate a device. */
+export const setDeviceActive = internalMutation({
+  args: { deviceCode: v.string(), isActive: v.boolean() },
+  handler: async (ctx, args) => {
+    const device = await deviceByCode(ctx, args.deviceCode);
+    await ctx.db.patch(device._id, { isActive: args.isActive });
+    return null;
+  },
+});
+
+/** Unlink a device from its owner so it can be paired again. */
+export const releaseDevice = internalMutation({
+  args: { deviceCode: v.string() },
+  handler: async (ctx, args) => {
+    const device = await deviceByCode(ctx, args.deviceCode);
+    await ctx.db.patch(device._id, { ownerId: undefined, claimedAt: undefined });
+    return null;
+  },
+});
+
+/** Claim on behalf of a user (for scripts); same logic as devices.claim. */
+export const claimForOwner = internalMutation({
+  args: { ownerId: v.string(), code: v.any() },
+  handler: async (ctx, args) => await claimHelper(ctx, args.ownerId, args.code),
+});
+
+/** Ingest on behalf of a user (for scripts); same logic as telemetry.ingest. */
+export const ingestForOwner = internalMutation({
+  args: { ownerId: v.string(), deviceId: v.string(), telemetry: v.optional(v.any()) },
+  handler: async (ctx, args) =>
+    await ingestHelper(ctx, args.ownerId, { deviceId: args.deviceId, telemetry: args.telemetry }),
+});
+
+/** The first device owned by a user, or null. */
+export const deviceByOwner = internalQuery({
+  args: { ownerId: v.string() },
+  handler: async (ctx, args) => {
+    const device = await ctx.db.query("devices")
+      .withIndex("by_owner", (q) => q.eq("ownerId", args.ownerId)).first();
+    return device ? { id: device._id as string, display_name: device.displayName } : null;
+  },
+});
