@@ -1,5 +1,6 @@
 import { useEffect, useReducer, useState } from "react";
 import { AccountBar } from "./components/AccountBar";
+import { CloudPanel } from "./components/CloudPanel";
 import { CrashAlertBanner } from "./components/CrashAlertBanner";
 import { ConnectionPanel } from "./components/ConnectionPanel";
 import { EventLog } from "./components/EventLog";
@@ -12,9 +13,8 @@ import { TelemetryCards } from "./components/TelemetryCards";
 import { useCrashReporting } from "./hooks/useCrashReporting";
 import { useForwarding } from "./hooks/useForwarding";
 import { useSerialConnection } from "./hooks/useSerialConnection";
-import { useSession } from "./hooks/useSession";
+import { useAccount } from "./hooks/useAccount";
 import { CANCEL_COMMAND } from "./lib/serialProtocol";
-import { fetchOwnedDevice, supabase, type PairedDevice } from "./lib/supabase";
 import { deriveFixStatus, initialTelemetryState, telemetryReducer, type DeviceInfo } from "./lib/telemetryStore";
 
 const SIMULATED_DEVICE: DeviceInfo = { device: "SIMULATED", fw: null };
@@ -36,31 +36,15 @@ export default function App() {
 
   // Onboarding state. The step shown is derived from this, so a reload resumes
   // at the first step that is not yet satisfied.
-  const { session, loading: sessionLoading } = useSession();
-  const userId = session?.user.id ?? null;
+  const account = useAccount();
+  const { device } = account;
   const [localOnly, setLocalOnly] = useState(false);
   const [pairSkipped, setPairSkipped] = useState(false);
-  const [device, setPairedDevice] = useState<PairedDevice | null>(null);
-  const [deviceCheckedFor, setDeviceCheckedFor] = useState<string | null>(null);
   const [onboarded, setOnboarded] = useState(false);
   const [forwardOn, setForwardOn] = useState(false);
   // Crash alerts to the account are separate from location forwarding and on by default.
   const [alertsOn, setAlertsOn] = useState(true);
 
-  // Skip pairing when the signed-in user already owns a device.
-  useEffect(() => {
-    setPairedDevice(null);
-    setDeviceCheckedFor(null);
-    if (!userId) return;
-    let cancelled = false;
-    fetchOwnedDevice(userId)
-      .then((found) => !cancelled && setPairedDevice(found))
-      .catch(() => undefined) // Treated as "no device": the pairing step is shown.
-      .finally(() => !cancelled && setDeviceCheckedFor(userId));
-    return () => {
-      cancelled = true;
-    };
-  }, [userId]);
   const simulated = useSimulatedFix(previewOn);
 
   const serial = useSerialConnection({
@@ -77,8 +61,8 @@ export default function App() {
   const fixAgeSeconds = fixAt === null ? null : (now - fixAt) / 1000;
   const deviceInfo = previewOn ? SIMULATED_DEVICE : state.device;
 
-  const forwardResult = useForwarding(forwardOn && !previewOn, device?.id ?? null, state.latestGps);
-  const alertResult = useCrashReporting(alertsOn, device?.id ?? null, state.lastEvent);
+  const forwardResult = useForwarding(forwardOn && !previewOn && account.signedIn, device?.id ?? null, state.latestGps);
+  const alertResult = useCrashReporting(alertsOn && account.signedIn, device?.id ?? null, state.lastEvent);
 
   // A device can flag its own readings as simulated. They are labelled and never forwarded.
   const gpsSimulated = gps?.sim === true;
@@ -106,8 +90,8 @@ export default function App() {
 
   /** The first unsatisfied step, or null when the dashboard should show. */
   function onboardingStep(): 0 | 1 | 2 | null {
-    if (supabase && !localOnly && !session) return 0;
-    if (supabase && session && !device && !pairSkipped) return 1;
+    if (account.configured && !localOnly && !account.signedIn) return 0;
+    if (account.configured && account.signedIn && !device && !pairSkipped) return 1;
     return onboarded ? null : 2;
   }
 
@@ -115,10 +99,10 @@ export default function App() {
     setForwardOn(false);
     setPairSkipped(false);
     setLocalOnly(false);
-    void supabase?.auth.signOut();
+    account.signOut();
   }
 
-  if (supabase && sessionLoading) return <div className="app"><p>Loading...</p></div>;
+  if (account.configured && account.loading) return <div className="app"><p>Loading...</p></div>;
 
   if (onboarding !== null) {
     return (
@@ -131,10 +115,8 @@ export default function App() {
         <main className="onboarding">
           <Stepper current={onboarding} />
           {onboarding === 0 && <AccountStep onLocalOnly={() => setLocalOnly(true)} />}
-          {onboarding === 1 && userId && deviceCheckedFor !== userId && <p>Checking for your device...</p>}
-          {onboarding === 1 && userId && deviceCheckedFor === userId && (
-            <PairStep userId={userId} onPaired={setPairedDevice} onSkip={() => setPairSkipped(true)} />
-          )}
+          {onboarding === 1 && account.deviceLoading && <p>Checking for your device...</p>}
+          {onboarding === 1 && !account.deviceLoading && <PairStep onSkip={() => setPairSkipped(true)} />}
           {onboarding === 2 && (
             <ConnectStep
               supported={serial.supported}
@@ -155,13 +137,8 @@ export default function App() {
     <div className="app">
       <header>
         <h1>SafeRide dashboard</h1>
-        {supabase && (
-          <AccountBar
-            email={session?.user.email ?? null}
-            device={device}
-            onSignOut={session ? signOut : null}
-            onSignIn={session ? null : () => setLocalOnly(false)}
-          />
+        {account.configured && (
+          <AccountBar onSignOut={signOut} onSignIn={() => setLocalOnly(false)} />
         )}
         <p className="tagline">Prototype. Not a certified safety device.</p>
         {previewOn && (
@@ -202,6 +179,7 @@ export default function App() {
             hdop={gps?.hdop ?? null}
           />
           <PreviewMode active={previewOn} onToggle={setPreviewOn} />
+          {account.signedIn && device && <CloudPanel device={device} />}
           {device && (
             <ForwardingPanel
               enabled={forwardOn}

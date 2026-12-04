@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type { EventMessage } from "../lib/serialProtocol";
-import { reportEvent, type ReportEventResponse } from "../lib/supabase";
+import { reportEvent, type ReportEventResponse } from "../lib/backend";
 
 export interface CrashReportResult {
   kind: EventMessage["event"];

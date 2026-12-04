@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { shouldForwardTelemetry } from "../lib/forwardingRules";
 import type { GpsTelemetry } from "../lib/serialProtocol";
-import { forwardTelemetry, type IngestResponse } from "../lib/supabase";
+import { forwardTelemetry, type IngestResponse } from "../lib/backend";
 
 /**
  * Forwards each new live GPS message while enabled. Simulated readings are

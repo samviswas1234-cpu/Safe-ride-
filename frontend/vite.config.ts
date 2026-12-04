@@ -5,5 +5,6 @@ import react from "@vitejs/plugin-react";
 // secure context: HTTPS or localhost). Do not add a proxy or public host here
 // without reviewing docs/ARCHITECTURE.md section 6 first.
 export default defineConfig({
+  base: "./",
   plugins: [react()],
 });

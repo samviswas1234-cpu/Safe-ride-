@@ -1,5 +1,6 @@
 import { useState, type FormEvent } from "react";
-import { claimDevice, fetchOwnedDevice, PAIRING_CODE_PATTERN, supabase, type PairedDevice } from "../lib/supabase";
+import { SignIn, SignUp } from "@clerk/react";
+import { claimDevice, PAIRING_CODE_PATTERN } from "../lib/backend";
 import type { ConnectionStatus, DeviceInfo } from "../lib/telemetryStore";
 
 const STEPS = ["Account", "Pair device", "Connect Arduino"] as const;
@@ -22,70 +23,20 @@ interface AccountProps {
   onLocalOnly: () => void;
 }
 
-/** Step 1: sign in, create an account, or continue without one. */
+/** Step 1: sign in or create an account with Clerk, or continue without one. */
 export function AccountStep({ onLocalOnly }: AccountProps) {
-  const [email, setEmail] = useState("");
-  const [password, setPassword] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
-
-  async function submit(mode: "signIn" | "signUp") {
-    if (!supabase) return;
-    setBusy(true);
-    setError(null);
-    setNotice(null);
-    const credentials = { email: email.trim(), password };
-    if (mode === "signIn") {
-      const { error: err } = await supabase.auth.signInWithPassword(credentials);
-      if (err) setError(err.message);
-    } else {
-      const { data, error: err } = await supabase.auth.signUp(credentials);
-      if (err) setError(err.message);
-      else if (!data.session) setNotice("Check your email to confirm, then sign in.");
-    }
-    setBusy(false);
-  }
-
-  const onSubmit = (e: FormEvent) => {
-    e.preventDefault();
-    void submit("signIn");
-  };
-
+  const [mode, setMode] = useState<"signIn" | "signUp">("signIn");
   return (
     <section className="card" aria-labelledby="account-title">
-      <h2 id="account-title">Sign in</h2>
-      <form className="form" onSubmit={onSubmit}>
-        <label>
-          Email
-          <input type="email" autoComplete="email" required value={email} onChange={(e) => setEmail(e.target.value)} />
-        </label>
-        <label>
-          Password
-          <input
-            type="password"
-            autoComplete="current-password"
-            required
-            minLength={6}
-            value={password}
-            onChange={(e) => setPassword(e.target.value)}
-          />
-        </label>
-        {error && (
-          <p role="alert" className="error">
-            {error}
-          </p>
-        )}
-        {notice && <p role="status">{notice}</p>}
-        <div className="row">
-          <button type="submit" disabled={busy}>
-            Sign in
-          </button>
-          <button type="button" disabled={busy || !email || password.length < 6} onClick={() => void submit("signUp")}>
-            Create account
-          </button>
-        </div>
-      </form>
+      <h2 id="account-title">{mode === "signIn" ? "Sign in" : "Create account"}</h2>
+      <div className="clerk-embed">
+        {mode === "signIn" ? <SignIn routing="hash" /> : <SignUp routing="hash" />}
+      </div>
+      <p>
+        <button type="button" className="link" onClick={() => setMode(mode === "signIn" ? "signUp" : "signIn")}>
+          {mode === "signIn" ? "No account yet? Create one" : "Already have an account? Sign in"}
+        </button>
+      </p>
       <p className="hint">
         An account is optional. It lets you pair a device and send your GPS data to your own account.
       </p>
@@ -97,16 +48,15 @@ export function AccountStep({ onLocalOnly }: AccountProps) {
 }
 
 interface PairProps {
-  userId: string;
-  onPaired: (device: PairedDevice) => void;
   onSkip: () => void;
 }
 
 /** Step 2: claim a device with the 32-character pairing code. */
-export function PairStep({ userId, onPaired, onSkip }: PairProps) {
+export function PairStep({ onSkip }: PairProps) {
   const [code, setCode] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [paired, setPaired] = useState(false);
 
   async function submit(e: FormEvent) {
     e.preventDefault();
@@ -123,9 +73,8 @@ export function PairStep({ userId, onPaired, onSkip }: PairProps) {
         setError(claimError);
         return;
       }
-      const device = await fetchOwnedDevice(userId);
-      if (device) onPaired(device);
-      else setError("Paired, but the device could not be loaded. Reload the page.");
+      // The live devices.mine query picks up the new device and advances the app.
+      setPaired(true);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -153,7 +102,8 @@ export function PairStep({ userId, onPaired, onSkip }: PairProps) {
             {error}
           </p>
         )}
-        <button type="submit" disabled={busy || code.trim() === ""}>
+        {paired && <p role="status">Paired. Loading your device...</p>}
+        <button type="submit" disabled={busy || paired || code.trim() === ""}>
           Pair device
         </button>
       </form>

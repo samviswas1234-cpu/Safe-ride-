@@ -1,5 +1,5 @@
 import type { CrashReportResult } from "../hooks/useCrashReporting";
-import type { IngestResponse } from "../lib/supabase";
+import type { IngestResponse } from "../lib/backend";
 
 interface Props {
   enabled: boolean;
@@ -29,7 +29,7 @@ export function ForwardingPanel({
         Send live GPS data for {deviceName} to my account
       </label>
       <p className="hint">
-        Off by default. At most one update per second, only while this page is open. Simulated
+        Off by default. At most one update every 5 seconds, only while this page is open and you are signed in. Simulated
         readings are never sent.
       </p>
       {enabled && result && (
