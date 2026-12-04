@@ -235,6 +235,14 @@ before pasting. The board's clock must also be right, which NTP provides once Wi
 Unchanged from the UNO firmware: GPS deceleration (a speed sample of at least 25.0 km/h followed by
 one at most 5.0 km/h within 2500 ms, both with a valid fix, evaluated on each 1 s report), and
 impact with an MPU-6050 at 0x68 found at boot (4.00 g or more, peak over the next 100 ms). After a
-crash there is a 30 s alert/cooldown window; `cancel()` clears the alert, `crash()` still works.
+crash the rider has a 10 s cancel window (`CRASH_CANCEL_MS`): the OLED shows the alert and `cancel()`
+is accepted only within it, after which the alert ends by itself and `cancel()` answers
+`no active crash`. Separately, a 30 s cooldown (`CRASH_COOLDOWN_MS`) means no new crash is detected
+within 30 s of the previous one. `crash()` still works at any time.
+
+Emergency contacts are alerted by the server, not the device: it waits 15 s after the crash (the 10 s
+cancel window plus 5 s of upload margin) before alerting them. A `crash_cancelled` that arrives
+after that point sends the contacts an "alert cancelled" follow-up.
+
 Limitations are as before: GPS-only detection is a 1 Hz heuristic, the impact threshold is
-untuned, and this prototype does not call anyone and must not be relied on for safety.
+untuned, and this prototype must not be relied on for safety.

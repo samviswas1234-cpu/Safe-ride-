@@ -5,7 +5,7 @@ import { v } from "convex/values";
 import { internal } from "./_generated/api";
 import { internalAction } from "./_generated/server";
 import type { AlertPayload, PendingEmail } from "./alerts";
-import { alertEmailHtml, alertMessage, DEFAULT_EMAIL_FROM, escapeHtml } from "./lib/alerts";
+import { alertEmailHtml, alertMessage, CANCEL_WINDOW_S, DEFAULT_EMAIL_FROM, escapeHtml } from "./lib/alerts";
 
 type SendResult = { ok: boolean; error?: string };
 
@@ -89,7 +89,7 @@ export const sendEmailConfirmation = internalAction({
     const link = `${siteUrl()}/alerts/confirm?code=${args.code}`;
     const lines = [
       `${c.name ? `Hi ${c.name}, the` : "The"} owner of the SafeRide device "${c.deviceName}" wants to add you as an emergency contact.`,
-      "If you agree, you will get an email with the rider's location if the device detects a crash that the rider does not cancel within 30 seconds. Nothing else is shared.",
+      `If you agree, you will get an email with the rider's location if the device detects a crash that the rider does not cancel within ${CANCEL_WINDOW_S} seconds. Nothing else is shared.`,
       `Confirm here (the link works once, for 48 hours): ${link}`,
       "If you did not expect this, ignore this email and nothing will be sent to you.",
     ];

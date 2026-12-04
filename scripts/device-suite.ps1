@@ -8,7 +8,7 @@ Opens the port (this resets the ESP32: the script pulses a clean hard reset), wa
 below, sending commands and asserting on the parsed JSON lines. Prints
 PASS/FAIL/WARN per test and a summary, writes the raw serial log plus results to
 .saferide\suite-<timestamp>.log, and exits 1 if any test failed. Takes about 2 minutes
-(the cooldown/alert-expiry test waits 31 s; use -SkipSlow to skip it).
+(the cooldown/alert-expiry test waits 31 s: cancel() fails after the 10 s window, the 30 s cooldown blocks new crashes; use -SkipSlow to skip it).
 
 Close the Arduino Serial Monitor first: only one program can hold the port.
 Real-GPS tests need the GPS wired and sending (a fix is NOT required). Impact detection
@@ -512,25 +512,28 @@ if (-not $SkipSlow) {
     $e = Wait-For $m (EventP 'crash') 1500
     Assert $e 'no crash event'
     $t0 = $e.t
-    # (1) within the 30 s cooldown a GPS deceleration must not produce a new detected crash
+    # (1) the cancel window ends by itself after 10 s: cancel() must then fail (checked at ~11 s)
+    $left = 11000 - ($sw.ElapsedMilliseconds - $t0)
+    if ($left -gt 0) { Delay $left }
+    $m = Send-Cmd 'cancel()'
+    [void](Expect-Ack $m 'cancel' $false 'no active crash')
+    # (2) between 11 s and 30 s the cooldown still blocks a GPS deceleration
     $m = Do-Cmd 'sim(40)' 'sim'
     Assert ((Wait-N $m { param($o) $o.type -eq 'gps' -and $o.sim -eq $true -and $o.speed_kmph -gt 35 } 2 4000).Count -eq 2) 'no 2 sim reports at 40'
     $m = Do-Cmd 'sim(0)' 'sim'
     $n = Wait-For $m (EventP 'crash') 3500
     Assert (-not $n) "a crash was detected during the cooldown: $($n.raw)"
-    # (2) the alert window ends by itself after 30 s: cancel() must then fail
+    Assert (($sw.ElapsedMilliseconds - $t0) -lt 29000) 'cooldown check ran past 29 s, so it proved nothing'
+    # (3) after the 30 s cooldown the detector works again
     $left = 31000 - ($sw.ElapsedMilliseconds - $t0)
     if ($left -gt 0) { Delay $left }
-    $m = Send-Cmd 'cancel()'
-    [void](Expect-Ack $m 'cancel' $false 'no active crash')
-    # (3) after the cooldown the detector works again
     $m = Do-Cmd 'sim(40)' 'sim'
     Assert ((Wait-N $m { param($o) $o.type -eq 'gps' -and $o.sim -eq $true -and $o.speed_kmph -gt 35 } 2 4000).Count -eq 2) 'no 2 sim reports at 40 (2)'
     $m = Do-Cmd 'sim(0)' 'sim'
     $n2 = Wait-For $m (EventP 'crash') 3500
     Assert $n2 'no crash detected after the cooldown expired'
     Assert ($n2.o.source -eq 'simulated') "source '$($n2.o.source)'"
-    return 'no crash in cooldown; alert expired after 30 s; detector works after cooldown'
+    return 'cancel() rejected after the 10 s window; no crash during the 30 s cooldown; detector works after it'
   }
 } else {
   Write-Host 'SKIP cooldown_and_alert_expiry — -SkipSlow' -ForegroundColor DarkGray

@@ -67,7 +67,8 @@
 #define CRASH_SPEED_BEFORE_KMPH  25.0f   // previous 1 s sample at or above this ...
 #define CRASH_SPEED_AFTER_KMPH   5.0f    // ... and current sample at or below this
 #define CRASH_MAX_DT_MS          2500UL  // samples must be this close together
-#define CRASH_WINDOW_MS          30000UL // alert window for cancel() and cooldown
+#define CRASH_CANCEL_MS          10000UL // rider cancel window: cancel() works, alert shown, then it ends
+#define CRASH_COOLDOWN_MS        30000UL // no new crash is reported within this long of the previous one
 #define IMU_ADDRESS              0x68
 #define IMU_SAMPLE_MS            20UL
 #define IMU_IMPACT_G             4.0f
@@ -109,7 +110,7 @@ unsigned long prevMs = 0;
 enum { SRC_GPS = 0, SRC_IMPACT = 1, SRC_SIM = 2 };
 uint16_t crashId = 0;
 bool crashEver = false;
-unsigned long crashMs = 0;         // start of the last crash (cooldown + alert window)
+unsigned long crashMs = 0;         // start of the last crash (cancel window + cooldown)
 bool alertActive = false;
 bool alertSim = false;
 bool impactPending = false;
@@ -485,7 +486,7 @@ static void sendEvent(Line &l) {
 
 // ------------------------------------------------------------------- crash ---
 static bool cooldownActive(unsigned long now) {
-  return crashEver && (now - crashMs < CRASH_WINDOW_MS);
+  return crashEver && (now - crashMs < CRASH_COOLDOWN_MS);
 }
 
 static void fireCrash(uint8_t src, float before, float after, float peak) {
@@ -750,7 +751,7 @@ static void handleCommand() {
     }
     if (strcmp(s, "cancel") == 0) {
       if (!noArgs) { ackErr(s, "bad args"); return; }
-      if (alertActive) {
+      if (alertActive && millis() - crashMs < CRASH_CANCEL_MS) {
         ackOk(s);
         Line l;
         header(l, "event");
@@ -837,7 +838,7 @@ void loop() {
   bool noData = (now - lastCharMs > NO_DATA_TIMEOUT_MS) &&
                 (anyChars || now > NO_DATA_TIMEOUT_MS);
 
-  if (alertActive && now - crashMs >= CRASH_WINDOW_MS) endAlert();
+  if (alertActive && now - crashMs >= CRASH_CANCEL_MS) endAlert();
 
   imuTick(now);
 

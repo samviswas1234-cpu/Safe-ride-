@@ -55,7 +55,7 @@ The backend functions exist (`alerts.contacts`, `addEmailContact`, `addTelegramC
 
 ### Crash alerts by email and Telegram
 
-A crash that is not cancelled within 30 s alerts the device's emergency contacts. Email goes through Resend from `saferide.grk2012.me`, and Telegram through a bot. Each message has a map link. Contacts opt in, can unsubscribe, and get an "all clear" if the crash is cancelled late. The ESP32's cloud telemetry interval is now 30 s by default, with a 10 s minimum.
+A crash that the rider does not cancel within 10 s alerts the device's emergency contacts. Email goes through Resend from `saferide.grk2012.me`, and Telegram through a bot. Each message has a map link. Contacts opt in, can unsubscribe, and get an "all clear" if the crash is cancelled late. The ESP32's cloud telemetry interval is now 30 s by default, with a 10 s minimum.
 
 ### ESP32 with direct Convex upload
 

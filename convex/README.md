@@ -95,7 +95,7 @@ The server stamps the arrival time as the reading's time. The firmware therefore
 
 ## Crash alerts
 
-When a real crash arrives (not a simulated one), every **active** emergency contact of that device is alerted **30 s later**. This matches the rider's cancel window on the device: if the crash is cancelled by then, nothing is sent. If the cancel arrives after the alert went out, the contacts get an "alert cancelled, no action needed" follow-up.
+When a real crash arrives (not a simulated one), every **active** emergency contact of that device is alerted **15 s later**. That is the rider's 10 s cancel window on the device plus 5 s for the cancel to arrive over Wi-Fi: if the crash is cancelled by then, nothing is sent. If the cancel arrives after the alert went out, the contacts get an "alert cancelled, no action needed" follow-up.
 
 The alert contains the time, a Google Maps link and the speeds and impact. The location comes from the crash report; if that had no GPS fix, it uses the last known position, when it is under 30 minutes old.
 

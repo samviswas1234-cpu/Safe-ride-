@@ -1,7 +1,12 @@
 // Crash alerts: limits and message formatting. No I/O here, so it is easy to test.
 
-/** Wait this long after a crash arrives before alerting: the rider's cancel window (firmware 30 s). */
-export const ALERT_DELAY_MS = 30_000;
+/** The rider's cancel window on the device (firmware CRASH_CANCEL_MS). */
+export const CANCEL_WINDOW_S = 10;
+/**
+ * Wait this long after a crash arrives before alerting: the cancel window plus 5 s for the
+ * cancel to reach us over Wi-Fi. A cancel that is later still sends an "all clear".
+ */
+export const ALERT_DELAY_MS = (CANCEL_WINDOW_S + 5) * 1000;
 /** Emergency contacts per device. */
 export const MAX_CONTACTS = 5;
 /** Contact invitations (confirmation emails and Telegram links) per owner per day. */
@@ -77,7 +82,7 @@ export function alertMessage(a: AlertInfo): { subject: string; lines: string[] }
       subject: `SafeRide test alert: ${a.deviceName}`,
       lines: [
         `This is a test of SafeRide crash alerts for "${a.deviceName}". No action is needed.`,
-        "If a crash is detected and the rider does not cancel it within 30 seconds, you will get a message like this with the rider's location.",
+        `If a crash is detected and the rider does not cancel it within ${CANCEL_WINDOW_S} seconds, you will get a message like this with the rider's location.`,
       ],
     };
   }
@@ -92,7 +97,7 @@ export function alertMessage(a: AlertInfo): { subject: string; lines: string[] }
   }
   const lines = [
     `SafeRide detected a possible crash on "${a.deviceName}" at ${when}.`,
-    "The rider did not cancel the alert within 30 seconds.",
+    `The rider did not cancel the alert within ${CANCEL_WINDOW_S} seconds.`,
   ];
   if (a.latitude !== null && a.longitude !== null) {
     const where = a.positionSource === "event"

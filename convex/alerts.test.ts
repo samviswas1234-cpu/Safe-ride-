@@ -1,4 +1,4 @@
-// Crash alerts: contacts and opt-in (email link, Telegram bot), the 30 s cancel window,
+// Crash alerts: contacts and opt-in (email link, Telegram bot), the 10 s cancel window (alerts go out 15 s after the crash),
 // cancellation follow-ups, test alerts, limits and owner isolation. fetch is stubbed:
 // nothing is sent anywhere.
 import { convexTest } from "convex-test";
@@ -84,6 +84,7 @@ describe("message formatting", () => {
     expect(text).toContain("https://maps.google.com/?q=8.76420,78.13480");
     expect(text).toContain("speed 63 km/h to 1 km/h, impact 5.1 g");
     expect(text).toContain("14:32");
+    expect(text).toContain("did not cancel the alert within 10 seconds");
   });
   test("emails are normalised and checked", () => {
     expect(normalizeEmail("  Ravi@Example.COM ")).toBe("ravi@example.com");
@@ -212,7 +213,7 @@ describe("Telegram contacts", () => {
 });
 
 describe("crash alerts", () => {
-  test("a crash that is not cancelled alerts every active contact after 30 s", async () => {
+  test("a crash that is not cancelled alerts every active contact after 15 s", async () => {
     await seedActive("email", 1);
     await seedActive("telegram", 2);
     await t.run((ctx) => ctx.db.insert("alertContacts", {
@@ -235,6 +236,31 @@ describe("crash alerts", () => {
     expect(telegrams()[0].body.text).toContain("maps.google.com");
     const rows = await deliveryRows();
     expect(rows.map((d) => [d.kind, d.ok])).toEqual([["crash", true], ["crash", true]]);
+  });
+
+  test("timing: nothing at 14 s, the alert at 15 s (10 s cancel window + 5 s margin)", async () => {
+    expect(ALERT_DELAY_MS).toBe(15_000);
+    await seedActive("telegram");
+    const crashAt = Date.now();
+    await report(CRASH);
+    const [job] = await t.run((ctx) => ctx.db.system.query("_scheduled_functions").collect());
+    expect(job.scheduledTime - crashAt).toBeGreaterThanOrEqual(15_000);
+    expect(job.scheduledTime - crashAt).toBeLessThan(15_100);
+    vi.advanceTimersByTime(14_000);
+    await t.finishInProgressScheduledFunctions();
+    expect(sent).toHaveLength(0);
+    vi.advanceTimersByTime(1_000);
+    await runScheduled();
+    expect(telegrams()).toHaveLength(1);
+  });
+
+  test("a cancel 12 s after the crash (inside the margin) still stops the alert", async () => {
+    await seedActive("email");
+    await report(CRASH);
+    vi.advanceTimersByTime(12_000);
+    await report(CANCEL);
+    await runScheduled();
+    expect(sent).toHaveLength(0);
   });
 
   test("cancelled within the window: nothing is sent", async () => {

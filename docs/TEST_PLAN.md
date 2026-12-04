@@ -27,7 +27,7 @@ This repository holds the backend and firmware only. Dashboard checks (map, stat
 - [ ] Test outdoors or near a clear view of the sky, and confirm a GPS fix (`"fix":true`) appears.
 - [ ] Confirm the OLED shows status. If an MPU-6050 is fitted, confirm it is detected.
 - [ ] Run `sim`. Confirm simulated telemetry carries `sim:true`.
-- [ ] Run `crash`, then `cancel` within 30 s. Confirm both appear on serial and the alert clears.
+- [ ] Run `crash`, then `cancel` within 10 s. Confirm both appear on serial and the alert clears.
 
 ## Stage 3: Provisioning checks
 
@@ -65,8 +65,8 @@ Use a Convex dev deployment, never production.
 - [ ] Add a Telegram contact. Open the returned link and tap Start. Confirm the bot replies with the device name and the contact turns active.
 - [ ] Run `alerts.sendTest`. Confirm both contacts get a message marked as a test. A second test within a minute is refused.
 - [ ] Confirm `sim(40)` then `sim(0)` gives a crash with source `simulated`, stored as a test, and nobody is alerted.
-- [ ] Trigger a real crash: post a `gps_decel` event with `curl` and the device token, or use a real deceleration. Do not cancel. Confirm both contacts get the alert about 30 s later, with a working map link.
-- [ ] Trigger a real crash and press cancel within 30 s. Confirm nobody gets anything.
+- [ ] Trigger a real crash: post a `gps_decel` event with `curl` and the device token, or use a real deceleration. Do not cancel. Confirm both contacts get the alert about 15 s later, with a working map link.
+- [ ] Trigger a real crash and press cancel within 10 s. Confirm nobody gets anything.
 - [ ] Cancel a crash after the alert went out (post the cancel later with `curl`). Confirm the contacts get the "cancelled" follow-up.
 - [ ] Use an email's unsubscribe link, and send `/stop` to the bot. Confirm both contacts are removed and get nothing on the next test.
 - [ ] Check `alerts.deliveries` shows every message, and the error text when a channel is not configured.

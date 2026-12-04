@@ -12,7 +12,7 @@
 import { httpRouter } from "convex/server";
 import { internal } from "./_generated/api";
 import { httpAction, type ActionCtx } from "./_generated/server";
-import { escapeHtml } from "./lib/alerts";
+import { CANCEL_WINDOW_S, escapeHtml } from "./lib/alerts";
 import { DEVICE_TOKEN_PATTERN } from "./lib/deviceToken";
 import { sha256Hex } from "./lib/hash";
 
@@ -114,7 +114,7 @@ http.route({
     const code = new URL(req.url).searchParams.get("code") ?? "";
     if (!CODE_PATTERN.test(code)) return invalidLink();
     return buttonPage("/alerts/confirm", "code", code, "Become an emergency contact",
-      "You will get an email with the rider's location only if their SafeRide device detects a crash that is not cancelled within 30 seconds.",
+      `You will get an email with the rider's location only if their SafeRide device detects a crash that is not cancelled within ${CANCEL_WINDOW_S} seconds.`,
       "Confirm");
   }),
 });
@@ -202,7 +202,7 @@ http.route({
       const r = await ctx.runMutation(internal.alerts.linkTelegram, { codeHash: await sha256Hex(code), chatId: String(chatId) });
       if (!r.ok) return telegramReply(chatId, "This invitation link is invalid, expired or already used. Ask the device owner for a new one.");
       return telegramReply(chatId,
-        `You are now an emergency contact for "${r.deviceName}". You will get a message here with the rider's location if a crash is detected and not cancelled within 30 seconds. Send /stop to stop all alerts.`);
+        `You are now an emergency contact for "${r.deviceName}". You will get a message here with the rider's location if a crash is detected and not cancelled within ${CANCEL_WINDOW_S} seconds. Send /stop to stop all alerts.`);
     }
     if (/^\/stop(?:@\w+)?$/.test(msg)) {
       const r = await ctx.runMutation(internal.alerts.stopTelegram, { chatId: String(chatId) });

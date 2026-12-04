@@ -337,8 +337,9 @@ are the shared contract with the frontend.
 Unchanged from the UNO version. A crash is flagged when GPS speed drops
 from at least 25 km/h to 5 km/h or less within 2.5 seconds. If an
 MPU-6050 is present, its peak acceleration (g) is reported with the
-event. The device then opens a 30-second alert/cancel window in which
-the rider can cancel. Crash and cancel events go to USB serial and, when
+event. The device then opens a 10-second alert/cancel window in which
+the rider can cancel. No new crash is reported for 30 seconds after one
+(cooldown), so one fall does not produce several events. Crash and cancel events go to USB serial and, when
 cloud upload is on, to the backend.
 
 ### 3.5 Cloud uploader
@@ -544,11 +545,11 @@ Convex typecheck and tests, then Deno protocol and migration tests.
 ### 5.2 Crash alerts
 
 When a real crash (source `gps_decel` or `impact`) is stored, Convex
-schedules an alert for 30 s later, the same length as the rider's cancel
-window on the device:
+schedules an alert for 15 s later: the rider's 10 s cancel window on the
+device plus 5 s for the cancel to arrive over Wi-Fi:
 
 ```
-crash event stored -> wait 30 s -> still not cancelled?
+crash event stored -> wait 15 s -> still not cancelled?
     yes -> email (Resend, from saferide.grk2012.me) + Telegram bot message
            to every active emergency contact: time, Google Maps link, speeds, impact
     no  -> nothing is sent
