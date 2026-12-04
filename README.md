@@ -1,83 +1,77 @@
-# SafeRide
+# SafeRide (backend and firmware)
 
 For a safer future.
 
-SafeRide is a **prototype**. It is not a certified vehicle safety or emergency-response device. Do not use it while riding. A passenger or stationary operator should handle the dashboard. GPS can be inaccurate, delayed, or unavailable, so always check the fix age.
+SafeRide is a **prototype**. It is not a certified vehicle safety or emergency-response device. Do not use it while riding. GPS can be inaccurate, delayed, or unavailable, so always check the fix age.
+
+This repository holds the **ESP32 firmware**, the **Convex backend** (Clerk for sign-in), and the device and migration scripts. The web dashboard lives in a separate frontend repository and talks to this backend through the Convex functions documented in [`convex/README.md`](convex/README.md).
 
 ## What it does
 
-An Arduino UNO reads a NEO-6M GPS module and prints one JSON line per reading over USB. A browser dashboard reads that serial stream with Web Serial and shows the latest valid position on a map. Convex (with Clerk for sign-in) is the optional backend for forwarding and device pairing.
+An ESP32 reads a NEO-6M GPS module and an optional MPU-6050. It detects crashes from sudden deceleration and prints one JSON line per reading over USB. When Wi-Fi and cloud upload are configured, it also posts its latest reading every 5 s, and every crash event, straight to Convex over HTTPS.
 
 ## Data path
 
-From `docs/ARCHITECTURE.md` section 9:
+```
+NEO-6M GPS (+ MPU-6050) -> ESP32 -> Wi-Fi, HTTPS -> Convex HTTP endpoint (/device/telemetry, /device/event)
+                                                  -> deviceStatus (and gpsReadings only if history is on), emergencyEvents
+                                 -> USB serial (JSON lines) -> dashboard over Web Serial, or the scripts here
+```
 
-```
-NEO-6M GPS -> Arduino UNO -> USB cable -> Laptop -> Browser Web Serial API -> SafeRide Dashboard -> Map and telemetry display
-```
-
-Optional, opt-in path:
-
-```
-Dashboard -> Convex (telemetry.ingest, every 5 s) -> deviceStatus (and gpsReadings only if history is on)
-```
+The signed-in dashboard reads the same data through live Convex queries. The browser can still forward serial lines itself with `telemetry.ingest` and `events.report`.
 
 ## Repository layout
 
 | Path | Contents |
 | --- | --- |
-| `firmware/` | Arduino UNO sketch (`saferide_uno/`) and its setup notes |
-| `frontend/` | Vite + React + TypeScript dashboard (Web Serial, Leaflet map) |
-| `frontend/convex/` | Backend: Convex schema, functions, crons and tests (Clerk for sign-in) |
-| `scripts/` | Device test and setup scripts; `scripts/migrate/` is the one-off Supabase data copy |
+| `firmware/saferide_esp32/` | ESP32 sketch, TLS roots, wiring and setup notes |
+| `convex/` | Backend: schema, functions, HTTP endpoints, crons and tests |
+| `scripts/` | Device test, provisioning and account setup scripts |
+| `scripts/protocol/` | The serial protocol types and parser (shared contract with the frontend), with tests |
+| `scripts/migrate/` | One-off copy of the old Supabase data into Convex |
 | `docs/` | `ARCHITECTURE.md` (system design), `TEST_PLAN.md` (test checklist), `FUTURE_CHANGES.md` (planned work) |
-| `gps.html` | Standalone live GPS console (Web Serial + Leaflet). Works today, no build step. |
-| `index.html` | Landing page, links to `gps.html` and the dashboard. No backend code. |
-
-## Site layout
-
-GitHub Pages publishes one site, built by `.github/workflows/pages.yml`:
-
-| URL | What |
-| --- | --- |
-| `/` | Landing page (`index.html`) |
-| `/gps.html` | Standalone live GPS console |
-| `/app/` | The dashboard (`frontend/`, built with Vite) |
 
 ## Quick start
 
-### Firmware
-
-See [`firmware/saferide_uno/README.md`](firmware/saferide_uno/README.md) for board selection, libraries, and upload steps.
-
-### Live GPS console (works now)
-
-Open `gps.html` from the published GitHub Pages site (or `localhost`) in desktop Chrome or Edge, click **Connect Arduino**, and pick the UNO's serial port. It reads the firmware's JSON lines directly and stores nothing.
-
-### Dashboard (frontend)
-
-Requirements: desktop **Chrome or Edge** (Web Serial is not available in other browsers). Serve over HTTPS or use `localhost`.
+### Backend
 
 ```bash
-cd frontend
 npm install
-npm run dev
+npx convex dev          # first run: log in and create the project
+npm test                # Convex tests (vitest + convex-test)
+npm run typecheck
 ```
 
-Copy `frontend/.env.example` to `frontend/.env.local` and fill in your Convex URL and Clerk publishable key. Do not commit real keys. The dashboard works without them; only sign-in, pairing and forwarding need them.
+See [`convex/README.md`](convex/README.md) for Clerk setup, pairing codes, upload tokens, and the function contracts.
 
-### Backend (Convex + Clerk)
+### Firmware
 
-See [`frontend/convex/README.md`](frontend/convex/README.md) for setup, issuing pairing codes, and the function contracts. To copy data from the old Supabase project once, see [`scripts/migrate/README.md`](scripts/migrate/README.md).
+See [`firmware/saferide_esp32/README.md`](firmware/saferide_esp32/README.md) for wiring, libraries, build and upload. Then provision Wi-Fi and an upload token over USB:
 
-### Testing
+```powershell
+pwsh scripts/provision-esp32.ps1 -Port COM5 -DeviceCode SR-DEMO-001 -Ssid "MyNetwork"
+```
 
-Follow [`docs/TEST_PLAN.md`](docs/TEST_PLAN.md). It covers hardware, firmware, browser, map, recovery, and backend checks.
+The device's owner must also pair it with a claim code. Until then, uploads are refused.
+
+### Tests
+
+```bash
+npm test && npm run typecheck
+deno test scripts/protocol scripts/migrate
+```
+
+[`docs/TEST_PLAN.md`](docs/TEST_PLAN.md) covers the hardware, firmware and backend checks.
+
+## CI and deploy
+
+- `.github/workflows/test.yml`, on every pull request: Convex typecheck and tests, then the Deno protocol and migration tests.
+- `.github/workflows/deploy.yml`, on every push to `main`: runs `npx convex deploy` with the `CONVEX_DEPLOY_KEY` secret.
 
 ## Documentation
 
 - [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md): system design, serial protocol, safety notes
 - [`docs/TEST_PLAN.md`](docs/TEST_PLAN.md): end-to-end test checklist
-- [`firmware/saferide_uno/README.md`](firmware/saferide_uno/README.md): firmware setup
-- [`frontend/convex/README.md`](frontend/convex/README.md): backend setup
+- [`firmware/saferide_esp32/README.md`](firmware/saferide_esp32/README.md): firmware setup
+- [`convex/README.md`](convex/README.md): backend setup and contracts
 - [`scripts/migrate/README.md`](scripts/migrate/README.md): one-off Supabase data copy
