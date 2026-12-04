@@ -1,0 +1,32 @@
+name: Test
+on:
+  pull_request:
+  push:
+    branches-ignore: [main]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - name: Install dependencies
+        run: npm ci
+      - name: Typecheck Convex functions
+        run: npm run typecheck
+      - name: Convex tests
+        run: npm test
+      - name: Set up Deno
+        uses: denoland/setup-deno@v2
+        with:
+          deno-version: v2.x
+      - name: Protocol parser and migration tests
+        run: deno test scripts/protocol scripts/migrate
+      - name: Typecheck device scripts
+        run: deno check scripts/*.ts scripts/migrate/*.ts

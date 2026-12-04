@@ -6,43 +6,53 @@ Planned changes that are **not** part of the current build. Each entry says what
 
 ## Planned
 
-### 1. Move the backend from Supabase to Convex
+### 1. Merge with the frontend repository
 
-**What:** Replace Supabase (Postgres tables, Edge Functions, Auth) with Convex.
+The dashboard lives in a separate frontend repository. Merge it with this one so the Convex functions and the UI that calls them ship together. Touches: repository layout (`convex/` stays at the root), CI (`test.yml`, `deploy.yml`) and the docs.
 
-**Why:** Convex queries are live by default, so the dashboard would update the moment new telemetry arrives instead of polling or re-fetching.
+### 2. Over-the-air (OTA) firmware updates
 
-**What it touches:**
+Today the firmware is updated over USB only. OTA updates would let a deployed device take a new build without a cable. It needs signed images and a rollback path. Touches: `firmware/saferide_esp32/`, partition table, and the backend (to host or announce versions).
 
-| Today (Supabase) | Convex equivalent |
-|---|---|
-| Tables in `supabase/migrations/` (`devices`, `device_status`, `device_claim_codes`, `pairing_attempts`, `gps_readings`) | `convex/schema.ts` with `defineSchema` / `defineTable` and indexes |
-| Row-level security policies (owner can read own device) | Ownership checks inside each query/mutation using the signed-in user's identity |
-| `claim-device` Edge Function | A `mutation` (code hashing, single-use, 5-failures-per-15-min rate limit, inactive-device check) |
-| `ingest-telemetry` Edge Function | A `mutation` called from the browser (same validation, stale-fix downgrade, opt-in history) |
-| History pruning on each insert | A scheduled function or cron that deletes `gps_readings` past each device's retention window |
-| Supabase Auth (email + password) | Convex Auth or a third-party auth provider (decide which) |
-| `supabase-js` in `frontend/src/lib/supabase.ts` | `convex/react` client (`useQuery`, `useMutation`) |
-| Deno tests in `supabase/tests/` | Tests for the Convex functions |
+### 3. Provisioning without USB
 
-**Must stay the same:** the serial protocol, firmware, and privacy rules in `docs/ARCHITECTURE.md` (latest state only by default, history opt-in with retention, no public GPS data). Pairing codes stay 32 hex characters and are stored only as hashes.
+Wi-Fi credentials and the upload token are written over USB with `scripts/provision-esp32.ps1`. A BLE or captive-portal flow would let a rider set them from a phone. Touches: firmware and a phone-facing UI.
 
-**Migration notes:**
-- Export existing users, devices and claim codes from Supabase and import them into Convex. Users will probably need to sign in again or reset their password, depending on the auth choice.
-- Run both backends side by side until the frontend is switched over, then remove `supabase/` and delete the Supabase project.
-- Update `docs/ARCHITECTURE.md`, `README.md` and `docs/TEST_PLAN.md` (Stage 6).
+### 4. Flash and NVS encryption
 
-### 2. _More to come_
+The Wi-Fi password and token are stored in NVS without encryption. Enabling ESP32 flash encryption and NVS encryption protects them if the flash is dumped. It changes how the board is flashed. Touches: firmware build and provisioning steps.
+
+### 5. Cellular upload (SIM7600-class modem)
+
+For rides without Wi-Fi. A cellular modem would let the device upload on its own. It needs extra hardware, power design, a SIM plan and a rework of the network task. Touches: hardware, `firmware/saferide_esp32/`.
+
+### 6. Root CA rotation plan for `certs.h`
+
+The firmware embeds GTS Root R1, GTS Root R4 and GlobalSign Root CA, and never uses insecure TLS. If Convex's certificate chain moves to a root that is not embedded, uploads fail. Decide how roots are tracked, how often `certs.h` is reviewed, and how deployed devices get the new bundle (ties in with OTA).
+
+### 7. _More to come_
 
 ---
 
-## Known follow-ups from the 2.0 rewrite
+## Follow-ups
 
-These already came up while building and deploying the current version:
+- **Hardware test:** run the ESP32 firmware on the real board with the NEO-6M, OLED and MPU-6050, and confirm the OLED controller, I2C addresses and the crash thresholds on a real ride-like profile.
+- **Clerk production instance** once a domain exists. The development instance allows 100 users and shows a "Development mode" badge. Moving to production is a key swap.
+- **Measure Convex free-plan usage** after a week of direct upload. At the 5 s interval one device makes about 520,000 calls a month against the 1,000,000 free allowance, so adjust `interval` if you add devices.
+- **Delete the paused Supabase project** after 30 days, and the `pg_dump` with it.
 
-- **Frontend:** build the sign-in, pairing (claim-code entry) and opt-in "send to cloud" screens. Wire `forwardTelemetry` to `ingest-telemetry`.
-- **Retire the legacy site:** remove the root `index.html` once `frontend/` replaces it. Collapse the three GitHub Pages workflows in `.github/workflows/` into one that builds and publishes `frontend/`.
-- **JWT setting check:** both live functions have "Verify JWT with legacy secret" switched on. Test with a real signed-in user; if requests fail with a plain gateway 401, switch it off (the functions check the user's login themselves).
-- **`docs/ARCHITECTURE.md`:** add Supabase as the backend (section 5.1 still says no backend is required).
-- **Hardware test:** run the firmware on the real UNO + NEO-6M + OLED and confirm the OLED controller and I2C address.
-- **Unused table:** `device_tokens` is no longer used by anything and can be dropped once nothing depends on it.
+---
+
+## Done
+
+### ESP32 with direct Convex upload
+
+The Arduino UNO was replaced by an ESP32 (firmware 2.0.0, `firmware/saferide_esp32/`). The device now uploads over Wi-Fi straight to Convex: its latest reading every `interval` seconds (default 5) to `POST /device/telemetry`, and crash and cancel events, in order with retry, to `POST /device/event`. Uploads use per-device tokens (stored only as SHA-256), HTTPS with embedded root CAs, and run in a task on core 0 so GPS parsing is never blocked. The USB JSON-lines protocol and commands are unchanged apart from new `diag` fields and the Wi-Fi/cloud config commands. The device must still be paired by its owner before uploads are accepted, and the same ingest and report code runs on both the device and browser paths, so privacy rules are unchanged. Provisioning is `scripts/provision-esp32.ps1`.
+
+### This repository is now backend and firmware only
+
+The web dashboard, `index.html`, `gps.html` and the GitHub Pages workflow were removed. Convex moved from `frontend/convex/` to `convex/` at the root, with a root `package.json`. The serial protocol parser moved to `scripts/protocol/`. CI is `.github/workflows/test.yml` (pull requests) and `.github/workflows/deploy.yml` (push to `main`, `npx convex deploy`).
+
+### Move the backend from Supabase to Convex
+
+The backend is now Convex (database, functions, crons) with Clerk for sign-in. Convex queries are live, so the dashboard's My device panel updates the moment telemetry arrives. The privacy rules did not change: latest state only by default, opt-in history with retention, no public GPS data, and single-use pairing codes stored only as hashes. Clerk was chosen over Convex Auth because Convex Auth v2 cannot verify the bcrypt password hashes Supabase uses, so copied users could not sign in with their old passwords. Clerk's importer keeps them. The existing data was copied across with the scripts in `scripts/migrate/`, and the Supabase project is paused, not deleted. The Supabase code was removed from the repo.

@@ -1,0 +1,81 @@
+/* eslint-disable */
+/**
+ * Generated `api` utility.
+ *
+ * THIS CODE IS AUTOMATICALLY GENERATED.
+ *
+ * To regenerate, run `npx convex dev`.
+ * @module
+ */
+
+import type * as admin from "../admin.js";
+import type * as crons from "../crons.js";
+import type * as deviceApi from "../deviceApi.js";
+import type * as devices from "../devices.js";
+import type * as events from "../events.js";
+import type * as http from "../http.js";
+import type * as lib_claim from "../lib/claim.js";
+import type * as lib_device from "../lib/device.js";
+import type * as lib_deviceToken from "../lib/deviceToken.js";
+import type * as lib_hash from "../lib/hash.js";
+import type * as lib_ingest from "../lib/ingest.js";
+import type * as lib_owner from "../lib/owner.js";
+import type * as lib_report from "../lib/report.js";
+import type * as lib_validate from "../lib/validate.js";
+import type * as migrations from "../migrations.js";
+import type * as telemetry from "../telemetry.js";
+import type * as testHelpers from "../testHelpers.js";
+
+import type {
+  ApiFromModules,
+  FilterApi,
+  FunctionReference,
+} from "convex/server";
+
+declare const fullApi: ApiFromModules<{
+  admin: typeof admin;
+  crons: typeof crons;
+  deviceApi: typeof deviceApi;
+  devices: typeof devices;
+  events: typeof events;
+  http: typeof http;
+  "lib/claim": typeof lib_claim;
+  "lib/device": typeof lib_device;
+  "lib/deviceToken": typeof lib_deviceToken;
+  "lib/hash": typeof lib_hash;
+  "lib/ingest": typeof lib_ingest;
+  "lib/owner": typeof lib_owner;
+  "lib/report": typeof lib_report;
+  "lib/validate": typeof lib_validate;
+  migrations: typeof migrations;
+  telemetry: typeof telemetry;
+  testHelpers: typeof testHelpers;
+}>;
+
+/**
+ * A utility for referencing Convex functions in your app's public API.
+ *
+ * Usage:
+ * ```js
+ * const myFunctionReference = api.myModule.myFunction;
+ * ```
+ */
+export declare const api: FilterApi<
+  typeof fullApi,
+  FunctionReference<any, "public">
+>;
+
+/**
+ * A utility for referencing Convex functions in your app's internal API.
+ *
+ * Usage:
+ * ```js
+ * const myFunctionReference = internal.myModule.myFunction;
+ * ```
+ */
+export declare const internal: FilterApi<
+  typeof fullApi,
+  FunctionReference<any, "internal">
+>;
+
+export declare const components: {};

@@ -1,16 +1,18 @@
-// Checks a SafeRide UNO capture (from scripts/capture-serial.ps1) reading by reading,
-// using the frontend's own parser so the device is held to the exact app contract.
+// Checks a SafeRide ESP32 capture (from scripts/capture-serial.ps1) reading by reading,
+// using the shared protocol parser (scripts/protocol) so the device is held to the exact contract.
 //
-//   deno run --sloppy-imports --allow-read --allow-net --allow-env scripts/device-test.ts [capture.jsonl] [--readings 50] [--forward]
+//   deno run --sloppy-imports --allow-read --allow-net --allow-env --allow-run scripts/device-test.ts [capture.jsonl] [--readings 50] [--forward]
 //
-// --forward also sends every real GPS reading through the live ingest-telemetry function as
-// the account saved by scripts/setup-account.ts, then checks device_status updated.
+// --forward also sends every real GPS reading through telemetry:ingest as the account saved by
+// scripts/setup-account.ts (needs CLERK_SECRET_KEY for the token path; otherwise, or with
+// --direct, it uses admin:ingestForOwner through the Convex CLI; add --prod for production),
+// then reads devices:status.
 // Simulated readings (sim:true) are flagged and never forwarded. diag, event (crash) and ack
 // lines are not readings: they are listed in their own sections and never counted.
 import { parseArgs } from "jsr:@std/cli@1/parse-args";
-import { parseTelemetryLine } from "../frontend/src/lib/telemetryValidation.ts";
+import { parseTelemetryLine } from "./protocol/telemetryValidation.ts";
 
-const args = parseArgs(Deno.args, { string: ["readings"], boolean: ["forward"] });
+const args = parseArgs(Deno.args, { string: ["readings"], boolean: ["forward", "direct", "prod"] });
 const file = String(args._[0] ?? new URL("../.saferide/capture.jsonl", import.meta.url).pathname.replace(/^\/(\w:)/, "$1"));
 const want = Number(args.readings ?? 50);
 
@@ -26,7 +28,10 @@ const bootIdx = rows.findIndex((r) => r.line.includes('"status":"boot"'));
 const isDiag = (r: Row) => r.line.includes('"type":"diag"');
 const isEvent = (r: Row) => r.line.includes('"type":"event"');
 const isAck = (r: Row) => r.line.includes('"type":"ack"');
-const isReading = (r: Row) => !isDiag(r) && !isEvent(r) && !isAck(r);
+const isConfig = (r: Row) => r.line.includes('"type":"config"');
+// Cloud uploader notices (ESP32 2.0.0+) are status lines but not readings.
+const isCloudStatus = (r: Row) => /"type":"status","status":"(wifi_|upload_|auth_|event_)/.test(r.line);
+const isReading = (r: Row) => !isDiag(r) && !isEvent(r) && !isAck(r) && !isConfig(r) && !isCloudStatus(r);
 const readings = rows.slice(bootIdx + 1).filter(isReading).slice(0, want);
 const diagRows = rows.filter(isDiag);
 const eventRows = rows.filter(isEvent);
@@ -47,10 +52,11 @@ readings.forEach((r, i) => {
       : m.type === "event" ? `event:${m.event}`
       : m.type === "ack" ? `ack:${m.cmd}`
       : m.type === "status" ? `status:${m.status}`
+      : m.type === "config" ? "config"
       : `${m.fix ? "gps:fix" : "gps:nofix"}${m.sim ? ":sim" : ""}`;
-    if (m.device !== "SafeRide-UNO") fail(`device=${m.device}`);
+    if (m.device !== "SafeRide-ESP32") fail(`device=${m.device}`);
     if (!m.fw || !FW.test(m.fw)) fail(`fw=${m.fw}`);
-    if (m.type === "diag" || m.type === "event" || m.type === "ack") {
+    if (m.type === "diag" || m.type === "event" || m.type === "ack" || m.type === "config") {
       fail(`${m.type} line counted as a reading`);
     } else if (m.type === "gps" && m.sim) {
       warn("SIMULATED reading (sim:true): not a real position, never forwarded");
@@ -64,7 +70,7 @@ readings.forEach((r, i) => {
       if ("lat" in raw || "lon" in raw) fail("no-fix line carries coordinates");
       if (m.satellites === null) warn("GPS sending no valid sentences yet");
       else warn(`no fix yet (${m.satellites} used, ${m.sats_view ?? "n/a"} in view)`);
-    } else if (m.status === "no_gps_data") fail("GPS module sent no data (check GPS TX->D2 and GPS power)");
+    } else if (m.status === "no_gps_data") fail("GPS module sent no data (check GPS TX->GPIO16 and GPS power)");
   }
   // Timing: GPS lines every 1000 ms; no_gps_data every 5000 ms. The first line after boot
   // is skipped (boot includes the 2 s OLED self-test).
@@ -87,23 +93,37 @@ console.log(`\nReadings: ${results.length}/${want}  PASS ${count("PASS")}  WARN 
 if (results.length < want) console.log(`FAIL: only ${results.length} readings captured (wanted ${want}).`);
 
 if (args.forward) {
-  const { createClient } = await import("npm:@supabase/supabase-js@2.120.0");
+  const { anyApi, convexRun, resolveConvexUrl, userClient } = await import("./convex-cli.ts");
   const acct = JSON.parse(Deno.readTextFileSync(new URL("../.saferide/account.json", import.meta.url)));
   if (!acct.device_id) throw new Error("No device_id in .saferide/account.json; run scripts/setup-account.ts first.");
-  const supa = createClient(acct.supabase_url, Deno.env.get("SUPABASE_PUBLISHABLE_KEY") ?? "sb_publishable_QsJ0AImM2FvquYIYaa8NKw_Oa4BT0_0", { auth: { persistSession: false } });
-  const { error } = await supa.auth.signInWithPassword({ email: acct.email, password: acct.password });
-  if (error) throw new Error(`Sign-in failed: ${error.message}`);
+  const convexUrl: string | undefined = acct.convex_url ?? resolveConvexUrl();
+  if (!convexUrl) throw new Error("No convex_url in .saferide/account.json; run scripts/setup-account.ts first.");
+  const secret = Deno.env.get("CLERK_SECRET_KEY");
+  const prod = Deno.args.includes("--prod");
+  // Preferred: act as the Clerk user through the real public functions. Fallback: the internal
+  // ingestForOwner via the Convex CLI (same logic, needs no token).
+  // deno-lint-ignore no-explicit-any
+  let client: any = null;
+  if (secret && !Deno.args.includes("--direct")) {
+    try { client = await userClient(convexUrl, secret, acct.user_id); } catch (e) {
+      console.log(`Token path failed (${(e as Error).message.slice(0, 160)}); using admin:ingestForOwner via the Convex CLI.`);
+    }
+  } else console.log("No CLERK_SECRET_KEY (or --direct): using admin:ingestForOwner via the Convex CLI.");
   let ok = 0, bad = 0, skippedSim = 0;
   for (const r of readings) {
     const raw = JSON.parse(r.line);
     if (raw.type !== "gps") continue;
     if (raw.sim === true) { skippedSim++; continue; } // simulated readings are never forwarded
-    const { data, error: e } = await supa.functions.invoke("ingest-telemetry", { body: { device_id: acct.device_id, telemetry: raw } });
-    if (e || !data?.success) { bad++; console.log(`forward FAIL: ${data?.error ?? e?.message}`); } else ok++;
+    const res = client
+      ? await client.mutation(anyApi.telemetry.ingest, { deviceId: acct.device_id, telemetry: raw, capturedAt: Date.now() })
+      : await convexRun("admin:ingestForOwner", { ownerId: acct.user_id, deviceId: acct.device_id, telemetry: raw }, prod);
+    if (!res?.success) { bad++; console.log(`forward FAIL: ${res?.error}`); } else ok++;
   }
-  const { data: status } = await supa.from("device_status").select("*").eq("device_id", acct.device_id).maybeSingle();
+  const status = client ? await client.query(anyApi.devices.status, { deviceId: acct.device_id }) : null;
   console.log(`\nForwarded GPS readings: ${ok} ok, ${bad} failed, ${skippedSim} simulated skipped.`);
-  console.log(`device_status now: ${status ? `fix=${status.fix} lat=${status.latitude} lon=${status.longitude} speed=${status.speed_kmph} received_at=${status.received_at}` : "MISSING"}`);
+  if (client) {
+    console.log(`devices:status now: ${status ? `fix=${status.fix} lat=${status.latitude} lon=${status.longitude} speed=${status.speed_kmph} received_at=${new Date(status.received_at).toISOString()}` : "MISSING"}`);
+  } else console.log("devices:status not read (no user token); check the dashboard or Convex data view.");
 }
 
 // ------------------------------------------------------------- Events and acks ---
@@ -177,7 +197,7 @@ if (diags.length === 0) {
   else { diagFail = true; console.log(`  OLED at end:  FAIL missing, ${i2cText(last.i2c_err)}${lost ? ` (lost ${lost}x, recovered ${recovered}x)` : ""}`); }
 
   console.log(`  GPS counters at end: chars=${last.gps_chars} checksum_ok=${last.gps_ok} checksum_bad=${last.gps_bad}`);
-  if (last.gps_chars === 0) { diagFail = true; console.log("  GPS: FAIL no bytes ever received: check GPS TX->D2, GPS power and common ground."); }
+  if (last.gps_chars === 0) { diagFail = true; console.log("  GPS: FAIL no bytes ever received: check GPS TX->GPIO16, GPS power and common ground."); }
   else if (last.gps_ok === 0 && last.gps_bad > 0) { diagFail = true; console.log("  GPS: FAIL bytes arrive but every sentence fails the checksum: wrong baud (needs 9600), noise, or loose wiring."); }
   else if (last.gps_ok === 0) console.log("  GPS: WARN bytes arrive but no complete sentence yet: wait a few seconds or check wiring.");
   else {
@@ -187,9 +207,9 @@ if (diags.length === 0) {
   const periodic = diags.filter((x) => x.d.event === "periodic" || x.d.event === "boot");
   if (periodic.length >= 2) {
     const a = periodic[periodic.length - 2].d, b = periodic[periodic.length - 1].d;
-    if (b.gps_chars === a.gps_chars) { diagFail = true; console.log("  GPS: FAIL byte counter did not grow between the last two diags: GPS sends nothing (check GPS TX->D2 and power)."); }
+    if (b.gps_chars === a.gps_chars) { diagFail = true; console.log("  GPS: FAIL byte counter did not grow between the last two diags: GPS sends nothing (check GPS TX->GPIO16 and power)."); }
   }
-  if (last.free_ram < 300) console.log(`  WARN  low free RAM (${last.free_ram} B).`);
+  if (last.free_ram < 20000) console.log(`  WARN  low free RAM (${last.free_ram} B).`);
 }
 
 Deno.exit(count("FAIL") > 0 || results.length < want || diagFail ? 1 : 0);
