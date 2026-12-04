@@ -1,0 +1,39 @@
+name: Test
+on:
+  pull_request:
+  push:
+    branches-ignore: [main]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Install dependencies
+        run: npm ci
+        working-directory: frontend
+      - name: Typecheck frontend
+        run: npm run typecheck
+        working-directory: frontend
+      - name: Typecheck Convex functions
+        run: npm run typecheck:convex
+        working-directory: frontend
+      - name: Convex tests
+        run: npm test
+        working-directory: frontend
+      - name: Set up Deno
+        uses: denoland/setup-deno@v2
+        with:
+          deno-version: v2.x
+      - name: Frontend Deno tests
+        run: deno test --sloppy-imports frontend/tests
+      - name: Migration script tests
+        run: deno test scripts/migrate
