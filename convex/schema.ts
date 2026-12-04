@@ -28,6 +28,8 @@ export default defineSchema({
     historyRetentionDays: v.number(),
     createdAt: v.number(),
     legacyId: v.optional(v.string()),
+    // When the owner last sent a test crash alert (rate limit).
+    lastTestAlertAt: v.optional(v.number()),
   })
     .index("by_code", ["deviceCode"])
     .index("by_owner", ["ownerId"])
@@ -98,6 +100,44 @@ export default defineSchema({
   })
     .index("by_hash", ["tokenHash"])
     .index("by_device", ["deviceId"]),
+
+  // Emergency contacts that get crash alerts. A contact must opt in first: by confirming an
+  // email link, or by opening the Telegram bot link. Pending rows carry the link's hash.
+  alertContacts: defineTable({
+    deviceId: v.id("devices"),
+    channel: v.union(v.literal("email"), v.literal("telegram")),
+    name: v.optional(v.string()),
+    email: v.optional(v.string()),
+    telegramChatId: v.optional(v.string()),
+    status: v.union(v.literal("pending"), v.literal("active")),
+    linkHash: v.optional(v.string()),
+    linkExpiresAt: v.optional(v.number()),
+    // In every email alert; it can only remove this one contact.
+    unsubscribeToken: v.string(),
+    createdAt: v.number(),
+    confirmedAt: v.optional(v.number()),
+  })
+    .index("by_device", ["deviceId"])
+    .index("by_link_hash", ["linkHash"])
+    .index("by_unsubscribe", ["unsubscribeToken"])
+    .index("by_telegram_chat", ["telegramChatId"]),
+
+  // Contact invitations sent, for rate limiting (pruned after a day).
+  alertInvites: defineTable({ ownerId: v.string(), at: v.number() }).index("by_owner_time", ["ownerId", "at"]),
+
+  // One row per alert message attempted, so the owner can see what went out.
+  alertDeliveries: defineTable({
+    deviceId: v.id("devices"),
+    eventId: v.optional(v.id("emergencyEvents")),
+    contactId: v.id("alertContacts"),
+    channel: v.union(v.literal("email"), v.literal("telegram")),
+    kind: v.union(v.literal("crash"), v.literal("cancelled"), v.literal("test")),
+    ok: v.boolean(),
+    error: v.optional(v.string()),
+    at: v.number(),
+  })
+    .index("by_event", ["eventId"])
+    .index("by_device_at", ["deviceId", "at"]),
 
   // Failed pairing attempts, for rate limiting.
   pairingAttempts: defineTable({ ownerId: v.string(), attemptedAt: v.number() }).index("by_owner_time", [

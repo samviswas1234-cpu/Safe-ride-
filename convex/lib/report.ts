@@ -1,4 +1,7 @@
+import { internal } from "../_generated/api";
 import type { MutationCtx } from "../_generated/server";
+import { hasActiveContact } from "../alerts";
+import { ALERT_DELAY_MS } from "./alerts";
 import { fail, ownedDevice } from "./device";
 import { Invalid, parseEvent, type ParsedEvent } from "./validate";
 
@@ -36,6 +39,15 @@ export async function reportForOwner(
       peakG: ev.peakG ?? undefined,
       createdAt: now,
     });
+    // Alert the emergency contacts once the rider's cancel window has passed, unless cancelled
+    // by then. Simulated crashes (tests) never alert anyone.
+    if (ev.source !== "simulated" && (await hasActiveContact(ctx, device._id))) {
+      await ctx.scheduler.runAfter(ALERT_DELAY_MS, internal.alertsSend.deliver, {
+        deviceId: device._id,
+        eventId: id,
+        kind: "crash",
+      });
+    }
     return { success: true as const, event_id: id as string };
   }
 
@@ -47,5 +59,11 @@ export async function reportForOwner(
     .first();
   if (!open) return fail("No matching crash to cancel.");
   await ctx.db.patch(open._id, { eventStatus: "cancelled", cancelledAt: now });
+  // Cancelled after the alert already went out: tell the contacts it is a false alarm.
+  const alerted = await ctx.db.query("alertDeliveries").withIndex("by_event", (q) => q.eq("eventId", open._id))
+    .filter((q) => q.and(q.eq(q.field("kind"), "crash"), q.eq(q.field("ok"), true))).first();
+  if (alerted) {
+    await ctx.scheduler.runAfter(0, internal.alertsSend.deliver, { deviceId: device._id, eventId: open._id, kind: "cancelled" });
+  }
   return { success: true as const, event_id: open._id as string };
 }

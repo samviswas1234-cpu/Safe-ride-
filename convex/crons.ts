@@ -75,7 +75,38 @@ export const pruneAttempts = internalMutation({
   },
 });
 
+/**
+ * Delete expired contact invitations, invitation counters older than a day, and alert
+ * delivery records older than 90 days. Bounded per run; reschedules itself while more remain.
+ */
+export const pruneAlerts = internalMutation({
+  args: {},
+  handler: async (ctx): Promise<{ deleted: number }> => {
+    const now = Date.now();
+    let budget = DELETE_BUDGET;
+    const expired = await ctx.db.query("alertContacts")
+      .filter((q) => q.and(q.eq(q.field("status"), "pending"), q.lt(q.field("linkExpiresAt"), now)))
+      .take(budget);
+    for (const row of expired) await ctx.db.delete(row._id);
+    budget -= expired.length;
+    const invites = budget > 0
+      ? await ctx.db.query("alertInvites").filter((q) => q.lt(q.field("at"), now - DAY_MS)).take(budget)
+      : [];
+    for (const row of invites) await ctx.db.delete(row._id);
+    budget -= invites.length;
+    const old = budget > 0
+      ? await ctx.db.query("alertDeliveries").filter((q) => q.lt(q.field("at"), now - 90 * DAY_MS)).take(budget)
+      : [];
+    for (const row of old) await ctx.db.delete(row._id);
+    budget -= old.length;
+    const deleted = DELETE_BUDGET - budget;
+    if (budget === 0) await ctx.scheduler.runAfter(0, internal.crons.pruneAlerts, {});
+    return { deleted };
+  },
+});
+
 const crons = cronJobs();
 crons.daily("prune history", { hourUTC: 3, minuteUTC: 0 }, internal.crons.pruneHistory, {});
 crons.hourly("prune attempts and claim codes", { minuteUTC: 17 }, internal.crons.pruneAttempts, {});
+crons.hourly("prune alert invitations and logs", { minuteUTC: 41 }, internal.crons.pruneAlerts, {});
 export default crons;
