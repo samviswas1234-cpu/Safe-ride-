@@ -1,16 +1,18 @@
 // Checks a SafeRide UNO capture (from scripts/capture-serial.ps1) reading by reading,
 // using the frontend's own parser so the device is held to the exact app contract.
 //
-//   deno run --sloppy-imports --allow-read --allow-net --allow-env scripts/device-test.ts [capture.jsonl] [--readings 50] [--forward]
+//   deno run --sloppy-imports --allow-read --allow-net --allow-env --allow-run scripts/device-test.ts [capture.jsonl] [--readings 50] [--forward]
 //
-// --forward also sends every real GPS reading through the live ingest-telemetry function as
-// the account saved by scripts/setup-account.ts, then checks device_status updated.
+// --forward also sends every real GPS reading through telemetry:ingest as the account saved by
+// scripts/setup-account.ts (needs CLERK_SECRET_KEY for the token path; otherwise, or with
+// --direct, it uses admin:ingestForOwner through the Convex CLI; add --prod for production),
+// then reads devices:status.
 // Simulated readings (sim:true) are flagged and never forwarded. diag, event (crash) and ack
 // lines are not readings: they are listed in their own sections and never counted.
 import { parseArgs } from "jsr:@std/cli@1/parse-args";
 import { parseTelemetryLine } from "../frontend/src/lib/telemetryValidation.ts";
 
-const args = parseArgs(Deno.args, { string: ["readings"], boolean: ["forward"] });
+const args = parseArgs(Deno.args, { string: ["readings"], boolean: ["forward", "direct", "prod"] });
 const file = String(args._[0] ?? new URL("../.saferide/capture.jsonl", import.meta.url).pathname.replace(/^\/(\w:)/, "$1"));
 const want = Number(args.readings ?? 50);
 
@@ -87,23 +89,37 @@ console.log(`\nReadings: ${results.length}/${want}  PASS ${count("PASS")}  WARN 
 if (results.length < want) console.log(`FAIL: only ${results.length} readings captured (wanted ${want}).`);
 
 if (args.forward) {
-  const { createClient } = await import("npm:@supabase/supabase-js@2.120.0");
+  const { anyApi, convexRun, resolveConvexUrl, userClient } = await import("./convex-cli.ts");
   const acct = JSON.parse(Deno.readTextFileSync(new URL("../.saferide/account.json", import.meta.url)));
   if (!acct.device_id) throw new Error("No device_id in .saferide/account.json; run scripts/setup-account.ts first.");
-  const supa = createClient(acct.supabase_url, Deno.env.get("SUPABASE_PUBLISHABLE_KEY") ?? "sb_publishable_QsJ0AImM2FvquYIYaa8NKw_Oa4BT0_0", { auth: { persistSession: false } });
-  const { error } = await supa.auth.signInWithPassword({ email: acct.email, password: acct.password });
-  if (error) throw new Error(`Sign-in failed: ${error.message}`);
+  const convexUrl: string | undefined = acct.convex_url ?? resolveConvexUrl();
+  if (!convexUrl) throw new Error("No convex_url in .saferide/account.json; run scripts/setup-account.ts first.");
+  const secret = Deno.env.get("CLERK_SECRET_KEY");
+  const prod = Deno.args.includes("--prod");
+  // Preferred: act as the Clerk user through the real public functions. Fallback: the internal
+  // ingestForOwner via the Convex CLI (same logic, needs no token).
+  // deno-lint-ignore no-explicit-any
+  let client: any = null;
+  if (secret && !Deno.args.includes("--direct")) {
+    try { client = await userClient(convexUrl, secret, acct.user_id); } catch (e) {
+      console.log(`Token path failed (${(e as Error).message.slice(0, 160)}); using admin:ingestForOwner via the Convex CLI.`);
+    }
+  } else console.log("No CLERK_SECRET_KEY (or --direct): using admin:ingestForOwner via the Convex CLI.");
   let ok = 0, bad = 0, skippedSim = 0;
   for (const r of readings) {
     const raw = JSON.parse(r.line);
     if (raw.type !== "gps") continue;
     if (raw.sim === true) { skippedSim++; continue; } // simulated readings are never forwarded
-    const { data, error: e } = await supa.functions.invoke("ingest-telemetry", { body: { device_id: acct.device_id, telemetry: raw } });
-    if (e || !data?.success) { bad++; console.log(`forward FAIL: ${data?.error ?? e?.message}`); } else ok++;
+    const res = client
+      ? await client.mutation(anyApi.telemetry.ingest, { deviceId: acct.device_id, telemetry: raw, capturedAt: Date.now() })
+      : await convexRun("admin:ingestForOwner", { ownerId: acct.user_id, deviceId: acct.device_id, telemetry: raw }, prod);
+    if (!res?.success) { bad++; console.log(`forward FAIL: ${res?.error}`); } else ok++;
   }
-  const { data: status } = await supa.from("device_status").select("*").eq("device_id", acct.device_id).maybeSingle();
+  const status = client ? await client.query(anyApi.devices.status, { deviceId: acct.device_id }) : null;
   console.log(`\nForwarded GPS readings: ${ok} ok, ${bad} failed, ${skippedSim} simulated skipped.`);
-  console.log(`device_status now: ${status ? `fix=${status.fix} lat=${status.latitude} lon=${status.longitude} speed=${status.speed_kmph} received_at=${status.received_at}` : "MISSING"}`);
+  if (client) {
+    console.log(`devices:status now: ${status ? `fix=${status.fix} lat=${status.latitude} lon=${status.longitude} speed=${status.speed_kmph} received_at=${new Date(status.received_at).toISOString()}` : "MISSING"}`);
+  } else console.log("devices:status not read (no user token); check the dashboard or Convex data view.");
 }
 
 // ------------------------------------------------------------- Events and acks ---
