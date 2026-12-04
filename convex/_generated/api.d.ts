@@ -10,10 +10,13 @@
 
 import type * as admin from "../admin.js";
 import type * as crons from "../crons.js";
+import type * as deviceApi from "../deviceApi.js";
 import type * as devices from "../devices.js";
 import type * as events from "../events.js";
+import type * as http from "../http.js";
 import type * as lib_claim from "../lib/claim.js";
 import type * as lib_device from "../lib/device.js";
+import type * as lib_deviceToken from "../lib/deviceToken.js";
 import type * as lib_hash from "../lib/hash.js";
 import type * as lib_ingest from "../lib/ingest.js";
 import type * as lib_owner from "../lib/owner.js";
@@ -32,10 +35,13 @@ import type {
 declare const fullApi: ApiFromModules<{
   admin: typeof admin;
   crons: typeof crons;
+  deviceApi: typeof deviceApi;
   devices: typeof devices;
   events: typeof events;
+  http: typeof http;
   "lib/claim": typeof lib_claim;
   "lib/device": typeof lib_device;
+  "lib/deviceToken": typeof lib_deviceToken;
   "lib/hash": typeof lib_hash;
   "lib/ingest": typeof lib_ingest;
   "lib/owner": typeof lib_owner;

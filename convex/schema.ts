@@ -88,6 +88,17 @@ export default defineSchema({
     .index("by_hash", ["codeHash"])
     .index("by_device", ["deviceId"]),
 
+  // Upload tokens for devices that post to the HTTP endpoints (ESP32). Only the SHA-256
+  // hash is stored; the raw token is shown once when issued. One live token per device.
+  deviceTokens: defineTable({
+    deviceId: v.id("devices"),
+    tokenHash: v.string(),
+    createdAt: v.number(),
+    revokedAt: v.optional(v.number()),
+  })
+    .index("by_hash", ["tokenHash"])
+    .index("by_device", ["deviceId"]),
+
   // Failed pairing attempts, for rate limiting.
   pairingAttempts: defineTable({ ownerId: v.string(), attemptedAt: v.number() }).index("by_owner_time", [
     "ownerId",

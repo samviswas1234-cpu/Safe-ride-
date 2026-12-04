@@ -3,6 +3,7 @@
 import { v } from "convex/values";
 import { internalMutation, internalQuery, type QueryCtx } from "./_generated/server";
 import { claimForOwner as claimHelper } from "./lib/claim";
+import { issueToken, revokeTokens } from "./lib/deviceToken";
 import { randomHex, sha256Hex } from "./lib/hash";
 import { ingestForOwner as ingestHelper } from "./lib/ingest";
 
@@ -67,13 +68,40 @@ export const setDeviceActive = internalMutation({
   },
 });
 
-/** Unlink a device from its owner so it can be paired again. */
+/**
+ * Unlink a device from its owner so it can be paired again. Its upload tokens are revoked
+ * too, so a token left on the old owner's hardware cannot post to the next owner's account.
+ */
 export const releaseDevice = internalMutation({
   args: { deviceCode: v.string() },
   handler: async (ctx, args) => {
     const device = await deviceByCode(ctx, args.deviceCode);
     await ctx.db.patch(device._id, { ownerId: undefined, claimedAt: undefined });
+    await revokeTokens(ctx, device._id);
     return null;
+  },
+});
+
+/**
+ * Issue an upload token for a device (ESP32 HTTP uploads), revoking any earlier one. Returns
+ * the token once; only its SHA-256 hash is stored. It can be issued before the device is
+ * paired: uploads are refused until the device is linked to an account.
+ */
+export const issueDeviceToken = internalMutation({
+  args: { deviceCode: v.string() },
+  handler: async (ctx, args) => {
+    const device = await deviceByCode(ctx, args.deviceCode);
+    if (!device.isActive) throw new Error("Device is inactive.");
+    return { token: await issueToken(ctx, device._id), device_id: device._id as string };
+  },
+});
+
+/** Revoke every upload token of a device. Returns how many were revoked. */
+export const revokeDeviceTokens = internalMutation({
+  args: { deviceCode: v.string() },
+  handler: async (ctx, args) => {
+    const device = await deviceByCode(ctx, args.deviceCode);
+    return { revoked: await revokeTokens(ctx, device._id) };
   },
 });
 

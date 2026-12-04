@@ -2,6 +2,7 @@ import { v } from "convex/values";
 import { mutation, query } from "./_generated/server";
 import { claimForOwner } from "./lib/claim";
 import { fail, ownedDevice } from "./lib/device";
+import { issueToken, revokeTokens } from "./lib/deviceToken";
 import { getOwnerId } from "./lib/owner";
 
 /** The signed-in user's device (first one), or null. Live: replaces fetchOwnedDevice. */
@@ -78,5 +79,33 @@ export const updateSettings = mutation({
       ...(days !== undefined ? { historyRetentionDays: days } : {}),
     });
     return { success: true as const };
+  },
+});
+
+/**
+ * Issue an upload token for the caller's device, revoking any earlier one. The token is
+ * returned once (to be flashed onto the ESP32) and only its hash is stored.
+ */
+export const issueUploadToken = mutation({
+  args: { deviceId: v.string() },
+  handler: async (ctx, args) => {
+    const ownerId = await getOwnerId(ctx);
+    if (!ownerId) return fail("Sign in first.");
+    const device = await ownedDevice(ctx, ownerId, args.deviceId);
+    if (!device) return fail("Device not found.");
+    if (!device.isActive) return fail("This device is inactive.");
+    return { success: true as const, token: await issueToken(ctx, device._id) };
+  },
+});
+
+/** Revoke every upload token of the caller's device. */
+export const revokeUploadTokens = mutation({
+  args: { deviceId: v.string() },
+  handler: async (ctx, args) => {
+    const ownerId = await getOwnerId(ctx);
+    if (!ownerId) return fail("Sign in first.");
+    const device = await ownedDevice(ctx, ownerId, args.deviceId);
+    if (!device) return fail("Device not found.");
+    return { success: true as const, revoked: await revokeTokens(ctx, device._id) };
   },
 });
