@@ -90,17 +90,17 @@ One JSON object per line, terminated by `\n`, header
 {"device":"SafeRide-ESP32","fw":"2.0.0","type":"status","status":"boot"}
 {"type":"gps","fix":true,"lat":8.764200,"lon":78.134800,"speed_kmph":0.8,"satellites":7,"sats_view":11,"hdop":1.2,"age_ms":450}
 {"type":"diag","event":"periodic","oled":"ok","imu":"none","gps_chars":5230,"gps_ok":41,"gps_bad":0,"uptime_s":60,"free_ram":187000,"wifi":"connected","rssi":-58,"cloud":"ready","uploads_ok":11,"uploads_failed":0,"last_http":200}
-{"type":"config","ssid":"MyWifi","url":"https://happy-animal-123.convex.site","interval":5,"cloud":"on","token_set":true,"pass_set":true}
+{"type":"config","ssid":"MyWifi","url":"https://happy-animal-123.convex.site","interval":30,"cloud":"on","token_set":true,"pass_set":true}
 {"type":"status","status":"auth_failed","http":403}
 {"type":"event","event":"crash","id":1,"source":"gps_decel","speed_before":40.0,"speed_after":0.0,"peak_g":null,"lat":9.146440,"lon":77.831640}
 {"type":"event","event":"crash_cancelled","id":1}
-{"type":"ack","cmd":"interval","ok":false,"error":"interval must be 5..3600"}
+{"type":"ack","cmd":"interval","ok":false,"error":"interval must be 10..3600"}
 ```
 
 The `gps`, `event` and `ack` lines, and `status` `boot` / `no_gps_data`, are exactly as described
 for firmware 1.2.0: `fix` true only for a location at most 2000 ms old; `lat`, `lon` and
 `speed_kmph` omitted without a fix; `sats_view` always present; `"sim":true` appended while
-simulating; crash events carry `source` `gps_decel`, `impact` or `simulated`. Lat/lon now keep full
+simulating; crash events carry `source` `gps_decel`, `impact` or `simulated` (the `crash` command, or a deceleration found in `sim` speeds; the server stores these as tests and never sends alerts for them). Lat/lon now keep full
 double precision (the UNO had ~7 significant digits).
 
 ### Diag line
@@ -141,7 +141,7 @@ URLs keep their case.
 | `token <64 lowercase hex>` | upload token from `admin:issueDeviceToken`; any other format: `ok:false "token must be 64 lowercase hex characters"` |
 | `url <https://....convex.site>` | the deployment's site URL; must start with `https://`, a trailing `/` is removed, at most 95 characters |
 | `cloud on` / `cloud off` | turn uploads on or off (default off). `on` needs ssid, token and url first (`ok:false "set ssid, token and url first"`) |
-| `interval <5..3600>` | seconds between telemetry uploads (default 5); otherwise `ok:false "interval must be 5..3600"` |
+| `interval <10..3600>` | seconds between telemetry uploads (default 30); otherwise `ok:false "interval must be 10..3600"` |
 | `config` (or `config()`) | ack, then a `config` line: `ssid`, `url`, `interval`, `cloud` ("on"/"off"), `token_set`, `pass_set` |
 | `forget` | erase everything saved (NVS namespace `saferide`) and disconnect Wi-Fi |
 
@@ -177,7 +177,7 @@ GPS parsing, the serial output or crash detection.
   for it, because certificate validation needs the date.
 - **TLS**: `WiFiClientSecure` with the CA bundle in `certs.h`. Certificates are always verified;
   `setInsecure()` is not used anywhere. The connection is kept open between uploads
-  (`setReuse(true)`), so a 5 s interval does not redo the handshake each time. Timeouts are 5 s.
+  (`setReuse(true)`), so each upload does not redo the full handshake. Timeouts are 5 s.
 - The OLED shows an indicator in the last column of the top line: blank = cloud off, `w` =
   connecting, `W` = connected, `!` = connected but uploads are failing.
 
@@ -205,11 +205,11 @@ By hand, from a serial terminal (`scripts/saferide-terminal.ps1`): `ssid MyWifi`
 
 ### Free-plan usage
 
-Every upload is one Convex HTTP action call plus a mutation. At the default 5 s interval one
-device makes 17 280 telemetry calls a day, about 520 000 a month, against the Convex free plan's
-1 000 000 function calls a month, and each telemetry call is counted once for the HTTP action and
-once for the mutation it runs, so check your own dashboard. Raise `interval` (e.g. 15 or 30) for
-longer deployments or several devices; events are rare and add little. Telemetry is also only
+Every upload is one Convex HTTP action plus the mutation it runs. At the default 30 s interval
+one device makes 2,880 uploads a day, about 86,000 a month. That is at most about 175,000 function
+calls if the action and mutation are counted separately, against the free plan's 1,000,000 a
+month. At the 10 s minimum it is three times that, so use 10 s only for one or two devices.
+Events are rare and add little. Telemetry is also only
 sent while the device is on and has GPS data.
 
 ### TLS roots (`certs.h`)

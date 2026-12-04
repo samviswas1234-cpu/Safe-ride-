@@ -448,14 +448,15 @@ Run-Test 'decel_gps' {
   $e = Wait-For $m (EventP 'crash') 3500
   Assert $e 'no crash event after 40 -> 0 km/h in one report'
   $o = $e.o
-  Assert ($o.source -eq 'gps_decel') "source '$($o.source)', expected gps_decel"
+  # Detected by the deceleration rule, but from sim speeds, so it is labelled simulated (never alerts).
+  Assert ($o.source -eq 'simulated') "source '$($o.source)', expected simulated (decel on sim data)"
   Assert (Near $o.speed_before 40 1.0) "speed_before $($o.speed_before)"
   Assert (Near $o.speed_after 0 1.0) "speed_after $($o.speed_after)"
-  Assert ($null -eq $o.peak_g) 'peak_g should be null for gps_decel'
+  Assert ($null -eq $o.peak_g) 'peak_g should be null for a deceleration crash'
   Assert ((Near $o.lat 9.14644 0.001) -and (Near $o.lon 77.83164 0.001)) "event position $($o.lat),$($o.lon)"
   Assert ((IsNum $o.id) -and $o.id -ge 1) 'bad id'
   foreach ($k in 'id', 'source', 'speed_before', 'speed_after', 'peak_g', 'lat', 'lon') { Assert (Has $o $k) "crash event missing '$k'" }
-  return "gps_decel id=$($o.id) $($o.speed_before) -> $($o.speed_after) km/h"
+  return "decel (simulated) id=$($o.id) $($o.speed_before) -> $($o.speed_after) km/h"
 }
 
 Run-Test 'crash_simulated' {
@@ -528,7 +529,7 @@ if (-not $SkipSlow) {
     $m = Do-Cmd 'sim(0)' 'sim'
     $n2 = Wait-For $m (EventP 'crash') 3500
     Assert $n2 'no crash detected after the cooldown expired'
-    Assert ($n2.o.source -eq 'gps_decel') "source '$($n2.o.source)'"
+    Assert ($n2.o.source -eq 'simulated') "source '$($n2.o.source)'"
     return 'no crash in cooldown; alert expired after 30 s; detector works after cooldown'
   }
 } else {
@@ -563,7 +564,7 @@ Run-Test 'cmd_config' {
   Assert ($o.device -eq 'SafeRide-ESP32' -and $o.fw -eq $ExpectFw) 'bad header on the config line'
   Assert (($o.ssid -is [string]) -and $o.ssid.Length -le 32) 'ssid invalid'
   Assert (($o.url -is [string]) -and $o.url.Length -le 95) 'url invalid'
-  Assert ((IsNum $o.interval) -and $o.interval -ge 5 -and $o.interval -le 3600) "interval invalid: $($o.interval)"
+  Assert ((IsNum $o.interval) -and $o.interval -ge 10 -and $o.interval -le 3600) "interval invalid: $($o.interval)"
   Assert ($o.cloud -in 'on', 'off') "cloud='$($o.cloud)'"
   Assert (($o.token_set -is [bool]) -and ($o.pass_set -is [bool])) 'token_set/pass_set must be booleans'
   Assert ($c.raw -notmatch '[0-9a-f]{64}') 'the config line contains a 64-hex string (token leak?)'
@@ -581,8 +582,8 @@ Run-Test 'cmd_config' {
 
 Run-Test 'cmd_interval_validation' {
   $before = (Get-Config 'before').o
-  foreach ($c in 'interval 4', 'interval 0', 'interval -5', 'interval 3601', 'interval 99999', 'interval abc', 'interval 5.5', 'interval 10s', 'interval') {
-    Expect-Reject $c 'interval' 'interval must be 5..3600' | Out-Null
+  foreach ($c in 'interval 9', 'interval 5', 'interval 0', 'interval -5', 'interval 3601', 'interval 99999', 'interval abc', 'interval 5.5', 'interval 10s', 'interval') {
+    Expect-Reject $c 'interval' 'interval must be 10..3600' | Out-Null
   }
   $after = (Get-Config 'after rejects').o
   Assert ($after.interval -eq $before.interval) "interval changed from $($before.interval) to $($after.interval) by rejected commands"
@@ -628,7 +629,7 @@ Run-Test 'cmd_config_parsing_case' {
   # check that a mixed-case word is recognised (an unknown command would say 'unknown command').
   $m = Send-Cmd 'InTeRvAl 2'
   $a = Wait-For $m (AckP 'interval') 1500
-  Assert ($a -and $a.o.error -eq 'interval must be 5..3600') "mixed-case 'InTeRvAl' not recognised: $($a.raw)"
+  Assert ($a -and $a.o.error -eq 'interval must be 10..3600') "mixed-case 'InTeRvAl' not recognised: $($a.raw)"
   $m = Send-Cmd 'Token ABCDEF'
   $a = Wait-For $m (AckP 'token') 1500
   Assert ($a -and $a.o.error -match 'lowercase hex') "mixed-case 'Token' not recognised: $($a.raw)"

@@ -517,13 +517,15 @@ static void fireCrash(uint8_t src, float before, float after, float peak) {
   drawAlert();
 }
 
-// GPS deceleration: runs once per 1 s report with that report's speed.
+// GPS deceleration: runs once per 1 s report with that report's speed. A crash found in
+// simulated speeds is reported as "simulated", so the server stores it as a test and never
+// alerts the emergency contacts.
 static void detectDecel(const Sample &s) {
   unsigned long now = millis();
   if (s.fix && s.spdOk) {
     if (prevOk && prevSpeed >= CRASH_SPEED_BEFORE_KMPH && s.spd <= CRASH_SPEED_AFTER_KMPH &&
         now - prevMs <= CRASH_MAX_DT_MS && !cooldownActive(now)) {
-      fireCrash(SRC_GPS, prevSpeed, s.spd, NAN);
+      fireCrash(simOn ? SRC_SIM : SRC_GPS, prevSpeed, s.spd, NAN);
     }
     prevOk = true;
     prevSpeed = s.spd;
@@ -656,7 +658,7 @@ static void handleConfigCommand(const char *word, char *rest) {
   } else if (strcmp(word, "interval") == 0) {
     char *end;
     long v = strtol(rest, &end, 10);
-    if (rest[0] == '\0' || *end != '\0') err = "interval must be 5..3600";
+    if (rest[0] == '\0' || *end != '\0') err = "interval must be 10..3600";
     else err = cloudSetInterval(v);
   } else if (strcmp(word, "config") == 0 || strcmp(word, "forget") == 0) {
     if (rest[0] != '\0' && strcmp(rest, "()") != 0) err = "bad args";
@@ -719,7 +721,7 @@ static void handleCommand() {
     if (strcmp(s, "help") == 0) {
       if (!noArgs) { ackErr(s, "bad args"); return; }
       ackOk(s, "help() status() diag() crash() cancel() sim(spd) sim(lat,lon,spd) sim(off) selftest() "
-               "config forget ssid <s> pass <p> token <hex> url <https> cloud on|off interval <5-3600>");
+               "config forget ssid <s> pass <p> token <hex> url <https> cloud on|off interval <10-3600>");
       return;
     }
     if (strcmp(s, "status") == 0) {
