@@ -36,7 +36,7 @@ This repository holds the backend and firmware only. Dashboard checks (map, stat
 - [ ] Run `config`. Confirm it shows the SSID, URL, `cloud` state and interval, and never the password or token.
 - [ ] Confirm the stored URL is the deployment's `.convex.site` address, not `.convex.cloud`.
 - [ ] Reset the board. Confirm the settings are still there (NVS persists).
-- [ ] Run `interval 2`. Confirm it is rejected. Run `interval 5`. Confirm it is accepted.
+- [ ] Run `interval 9`. Confirm it is rejected. Run `interval 10`, then `interval 30`. Confirm both are accepted.
 - [ ] Run `forget`, then `config`. Confirm Wi-Fi, token and URL are cleared. Re-provision afterwards.
 
 ## Stage 4: Wi-Fi and cloud upload checks
@@ -47,7 +47,7 @@ Use a Convex dev deployment, never production.
 - [ ] Before pairing, confirm uploads are refused. `diag` shows `last_http` 403 and `uploads_failed` rising.
 - [ ] Pair the device with its claim code (the owner signs in and claims it).
 - [ ] Confirm `diag` now shows `cloud` `ready`, `last_http` 200 and `uploads_ok` rising.
-- [ ] Confirm the dashboard, or `npx convex run`, shows the device status updating about every 5 s.
+- [ ] Confirm the dashboard, or `npx convex run`, shows the device status updating about every 30 s (the default `interval`).
 - [ ] Confirm GPS history is stored only if history is enabled for that device.
 - [ ] Confirm simulated telemetry (`sim`) is not uploaded: `uploads_ok` does not rise while `sim` runs.
 - [ ] Trigger `crash` then `cancel`. Confirm both appear in `emergencyEvents`, in that order, and the event shows as cancelled.
@@ -57,6 +57,19 @@ Use a Convex dev deployment, never production.
 - [ ] Restore Wi-Fi. Confirm the device reconnects on its own and uploads resume without a reset.
 - [ ] Revoke the token with `admin:revokeDeviceTokens` (or `devices.revokeUploadTokens`). Confirm `last_http` 401 and `cloud` `auth_failed`. Reissue and re-provision to recover.
 - [ ] With two devices, confirm each device's uploads update only its own status (a token is bound to one device).
+
+## Stage 4b: Crash alerts
+
+- [ ] Set the alert env vars on the deployment and run `scripts/setup-telegram-webhook.ts`. Confirm it reports the bot's webhook URL with no delivery error.
+- [ ] Add an email contact. Confirm the confirmation email arrives from `alerts@saferide.grk2012.me` and is not in spam. Opening the link shows a Confirm button, and the contact stays pending until it is pressed.
+- [ ] Add a Telegram contact. Open the returned link and tap Start. Confirm the bot replies with the device name and the contact turns active.
+- [ ] Run `alerts.sendTest`. Confirm both contacts get a message marked as a test. A second test within a minute is refused.
+- [ ] Confirm `sim(40)` then `sim(0)` gives a crash with source `simulated`, stored as a test, and nobody is alerted.
+- [ ] Trigger a real crash: post a `gps_decel` event with `curl` and the device token, or use a real deceleration. Do not cancel. Confirm both contacts get the alert about 30 s later, with a working map link.
+- [ ] Trigger a real crash and press cancel within 30 s. Confirm nobody gets anything.
+- [ ] Cancel a crash after the alert went out (post the cancel later with `curl`). Confirm the contacts get the "cancelled" follow-up.
+- [ ] Use an email's unsubscribe link, and send `/stop` to the bot. Confirm both contacts are removed and get nothing on the next test.
+- [ ] Check `alerts.deliveries` shows every message, and the error text when a channel is not configured.
 
 ## Stage 5: Backend (Convex + Clerk)
 

@@ -30,7 +30,15 @@ For rides without Wi-Fi. A cellular modem would let the device upload on its own
 
 The firmware embeds GTS Root R1, GTS Root R4 and GlobalSign Root CA, and never uses insecure TLS. If Convex's certificate chain moves to a root that is not embedded, uploads fail. Decide how roots are tracked, how often `certs.h` is reviewed, and how deployed devices get the new bundle (ties in with OTA).
 
-### 7. _More to come_
+### 7. Alert channels beyond email and Telegram
+
+SMS reaches phones without Telegram or data, but Indian numbers need DLT sender registration first, and every message costs money. Push notifications from the dashboard app are another option once it is a PWA or mobile app.
+
+### 8. Emergency-contact UI in the dashboard
+
+The backend functions exist (`alerts.contacts`, `addEmailContact`, `addTelegramContact`, `removeContact`, `sendTest`, `deliveries`). The frontend repo needs a screen for them.
+
+### 9. _More to come_
 
 ---
 
@@ -38,12 +46,16 @@ The firmware embeds GTS Root R1, GTS Root R4 and GlobalSign Root CA, and never u
 
 - **Hardware test:** run the ESP32 firmware on the real board with the NEO-6M, OLED and MPU-6050, and confirm the OLED controller, I2C addresses and the crash thresholds on a real ride-like profile.
 - **Clerk production instance** once a domain exists. The development instance allows 100 users and shows a "Development mode" badge. Moving to production is a key swap.
-- **Measure Convex free-plan usage** after a week of direct upload. At the 5 s interval one device makes about 520,000 calls a month against the 1,000,000 free allowance, so adjust `interval` if you add devices.
+- **Measure Convex free-plan usage** after a week of direct upload. At the 30 s default one device makes about 86,000 uploads a month (up to ~175,000 function calls) against the 1,000,000 free allowance; lower `interval` toward 10 s only for a few devices.
 - **Delete the paused Supabase project** after 30 days, and the `pg_dump` with it.
 
 ---
 
 ## Done
+
+### Crash alerts by email and Telegram
+
+A crash that is not cancelled within 30 s alerts the device's emergency contacts. Email goes through Resend from `saferide.grk2012.me`, and Telegram through a bot. Each message has a map link. Contacts opt in, can unsubscribe, and get an "all clear" if the crash is cancelled late. The ESP32's cloud telemetry interval is now 30 s by default, with a 10 s minimum.
 
 ### ESP32 with direct Convex upload
 
