@@ -6,7 +6,7 @@ SafeRide is a **prototype**. It is not a certified vehicle safety or emergency-r
 
 ## What it does
 
-An Arduino UNO reads a NEO-6M GPS module and prints one JSON line per reading over USB. A browser dashboard reads that serial stream with Web Serial and shows the latest valid position on a map. Supabase is the backend for optional forwarding and device pairing.
+An Arduino UNO reads a NEO-6M GPS module and prints one JSON line per reading over USB. A browser dashboard reads that serial stream with Web Serial and shows the latest valid position on a map. Convex (with Clerk for sign-in) is the optional backend for forwarding and device pairing.
 
 ## Data path
 
@@ -16,10 +16,10 @@ From `docs/ARCHITECTURE.md` section 9:
 NEO-6M GPS -> Arduino UNO -> USB cable -> Laptop -> Browser Web Serial API -> SafeRide Dashboard -> Map and telemetry display
 ```
 
-Optional, opt-in path once the backend stages are complete:
+Optional, opt-in path:
 
 ```
-Dashboard -> Supabase edge function (ingest-telemetry) -> device_status (and gps_readings only if store_history is on)
+Dashboard -> Convex (telemetry.ingest, every 5 s) -> deviceStatus (and gpsReadings only if history is on)
 ```
 
 ## Repository layout
@@ -28,10 +28,21 @@ Dashboard -> Supabase edge function (ingest-telemetry) -> device_status (and gps
 | --- | --- |
 | `firmware/` | Arduino UNO sketch (`saferide_uno/`) and its setup notes |
 | `frontend/` | Vite + React + TypeScript dashboard (Web Serial, Leaflet map) |
-| `supabase/` | Backend: migrations, edge functions (`claim-device`, `ingest-telemetry`), tests |
+| `frontend/convex/` | Backend: Convex schema, functions, crons and tests (Clerk for sign-in) |
+| `scripts/` | Device test and setup scripts; `scripts/migrate/` is the one-off Supabase data copy |
 | `docs/` | `ARCHITECTURE.md` (system design), `TEST_PLAN.md` (test checklist), `FUTURE_CHANGES.md` (planned work) |
 | `gps.html` | Standalone live GPS console (Web Serial + Leaflet). Works today, no build step. |
-| `index.html` | Legacy static site, links to `gps.html`. The `frontend/` app will replace both. |
+| `index.html` | Landing page, links to `gps.html` and the dashboard. No backend code. |
+
+## Site layout
+
+GitHub Pages publishes one site, built by `.github/workflows/pages.yml`:
+
+| URL | What |
+| --- | --- |
+| `/` | Landing page (`index.html`) |
+| `/gps.html` | Standalone live GPS console |
+| `/app/` | The dashboard (`frontend/`, built with Vite) |
 
 ## Quick start
 
@@ -43,7 +54,7 @@ See [`firmware/saferide_uno/README.md`](firmware/saferide_uno/README.md) for boa
 
 Open `gps.html` from the published GitHub Pages site (or `localhost`) in desktop Chrome or Edge, click **Connect Arduino**, and pick the UNO's serial port. It reads the firmware's JSON lines directly and stores nothing.
 
-### Dashboard (frontend, in progress)
+### Dashboard (frontend)
 
 Requirements: desktop **Chrome or Edge** (Web Serial is not available in other browsers). Serve over HTTPS or use `localhost`.
 
@@ -53,11 +64,11 @@ npm install
 npm run dev
 ```
 
-Copy `frontend/.env.example` to `frontend/.env.local` and fill in your own Supabase URL and publishable key. Do not commit real keys. The dashboard works without them; only forwarding needs them.
+Copy `frontend/.env.example` to `frontend/.env.local` and fill in your Convex URL and Clerk publishable key. Do not commit real keys. The dashboard works without them; only sign-in, pairing and forwarding need them.
 
-### Backend (Supabase)
+### Backend (Convex + Clerk)
 
-See [`supabase/README.md`](supabase/README.md) for migrations, function deployment, and the claim-code workflow.
+See [`frontend/convex/README.md`](frontend/convex/README.md) for setup, issuing pairing codes, and the function contracts. To copy data from the old Supabase project once, see [`scripts/migrate/README.md`](scripts/migrate/README.md).
 
 ### Testing
 
@@ -68,4 +79,5 @@ Follow [`docs/TEST_PLAN.md`](docs/TEST_PLAN.md). It covers hardware, firmware, b
 - [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md): system design, serial protocol, safety notes
 - [`docs/TEST_PLAN.md`](docs/TEST_PLAN.md): end-to-end test checklist
 - [`firmware/saferide_uno/README.md`](firmware/saferide_uno/README.md): firmware setup
-- [`supabase/README.md`](supabase/README.md): backend setup
+- [`frontend/convex/README.md`](frontend/convex/README.md): backend setup
+- [`scripts/migrate/README.md`](scripts/migrate/README.md): one-off Supabase data copy

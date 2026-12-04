@@ -133,11 +133,9 @@ data, not charging only.
 
 ### 2.3 Libraries
 
-The Arduino firmware is expected to use: - `SoftwareSerial` --- included
-with the Arduino AVR core. - `TinyGPSPlus` --- parses NMEA GPS
-sentences. - `Wire` --- I2C communication. - An OLED library compatible
-with the display controller, such as `Adafruit_GFX` and
-`Adafruit_SSD1306` for SSD1306 displays.
+The Arduino firmware is expected to use: - `NeoSWSerial` --- GPS on D2
+(used instead of `SoftwareSerial`). - `TinyGPSPlus` --- parses NMEA GPS
+sentences. - `Wire` --- I2C communication. - `SSD1306Ascii` for the OLED.
 
 The OLED controller and dimensions must be confirmed from the actual
 display module before finalising its library configuration.
@@ -368,18 +366,33 @@ saferide/
 This is a proposed source layout. The exact file structure may differ
 depending on the AppDeploy starter template.
 
-### 5.1 Backend requirement
+### 5.1 Backend (optional: Convex + Clerk)
 
-For the first prototype, a backend is **not required** for live GPS
-display. The browser reads the USB serial connection directly.
+A backend is **not required** for live GPS display. The browser reads
+the USB serial connection directly, and the dashboard works with no
+account.
 
-A backend can be added later if the project needs: - User accounts and
-access control. - Persisted trip history. - Remote dashboards. - Device
-registration. - Alerts and notifications. - Multi-device monitoring.
+An optional backend adds accounts, device pairing and a "My device"
+view that updates live. It is Convex (database and functions, in
+`frontend/convex/`) with Clerk for sign-in. Everything in it is opt-in:
 
-Do not store precise location history by default. If trip history is
-added, make storage explicit, restrict access, and provide a clear
-retention policy.
+-   **Forwarding.** After signing in and pairing a device, the browser
+    can forward each GPS line to Convex. The default interval is every
+    5 seconds. Local display stays at 1 Hz.
+-   **Crash reporting.** Crash events (and their cancellation) are sent
+    only if the rider turns reporting on.
+-   **Latest state only by default.** One row per device holds the most
+    recent reading. No location history is kept.
+-   **Opt-in history.** The owner can turn history on and pick a
+    retention of 1 to 90 days. Old readings are deleted on each write
+    and by a daily job.
+-   **Pairing codes.** An admin issues a 32-character, single-use code.
+    Only its SHA-256 hash is stored. A user gets 5 failed attempts per
+    15 minutes.
+-   **Access.** Every query and mutation checks that the caller owns the
+    device. Nothing is public.
+
+See `frontend/convex/README.md` for setup and function contracts.
 
 ------------------------------------------------------------------------
 
@@ -463,13 +476,15 @@ vehicle safety or emergency-response system.
 -   Browser-based live dashboard.
 -   No ESP32.
 -   No independent cellular or Wi-Fi connection.
--   No remote tracking when the laptop is disconnected.
+-   No remote tracking when the laptop is disconnected. Optional
+    forwarding to the backend works only while the laptop is connected.
 -   No guaranteed emergency alert delivery.
 
 ### Possible future version
 
-A future revision could add a dedicated communications module and a
-secure backend. That would change the device architecture and require
+A future revision could add a dedicated communications module so the
+device no longer depends on a laptop. (An optional backend already
+exists for forwarding from the laptop, see section 5.1.) That would change the device architecture and require
 additional hardware, power design, network coverage, authentication, and
 end-to-end testing. It is not part of the current USB-connected build.
 
@@ -480,6 +495,10 @@ end-to-end testing. It is not part of the current USB-connected build.
 **The current SafeRide data path is:**
 
 `NEO-6M GPS → Arduino UNO → USB Type-B/Type-C cable → Laptop → Browser Web Serial API → SafeRide Dashboard → Map and telemetry display`
+
+**Optional, opt-in path:**
+
+`Dashboard → Convex (telemetry.ingest, every 5 s by default) → latest state per device (and GPS history only if the owner turns it on)`
 
 The Arduino is responsible for reading and formatting GPS data. The
 laptop provides the connection to the website. The website displays the
