@@ -1,11 +1,11 @@
 # Supabase to Convex + Clerk data migration
 
-Run from the repo root. Needs Deno and (for the Convex steps) `frontend/node_modules` installed.
+Run from the repo root. Needs Deno and (for the Convex steps) `npm install` run at the repo root.
 
 ## Env vars
 - `CLERK_SECRET_KEY`: Clerk secret key of the instance users are imported into (`import-convex.ts`).
 - `SUPABASE_DB_URL`: Supabase Postgres connection string (`export-supabase.ts`).
-- Convex target: the CLI uses `frontend/.env.local` (dev) or `--prod` (needs `CONVEX_DEPLOY_KEY` or a logged-in CLI).
+- Convex target: the CLI uses `.env.local` at the repo root (dev) or `--prod` (needs `CONVEX_DEPLOY_KEY` or a logged-in CLI).
 
 Set them in the shell only; nothing writes them to disk.
 
@@ -21,7 +21,7 @@ Set them in the shell only; nothing writes them to disk.
 4. Same command without `--dry-run` (add `--prod` for production). It loads the staging table, runs
    `migrations:apply`, waits for the counts and compares them with the export; exit code 1 on mismatch.
    Use a fresh deployment: counts are table totals.
-5. `cd frontend && npx convex run migrations:clearStaging` (add `--prod`).
+5. `npx convex run migrations:clearStaging` from the repo root (add `--prod`).
 
 ## Cleanup
 Delete `.saferide/migration/` (location data) and `.clerk/migrate/` (password hashes). Both are git-ignored.

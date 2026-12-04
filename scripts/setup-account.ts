@@ -2,7 +2,7 @@
 // code and claims it as that user. The login is saved locally.
 //
 //   $env:CLERK_SECRET_KEY = Read-Host -MaskInput "Clerk dev secret key"
-//   $env:CONVEX_URL = "https://<name>.convex.cloud"     # or VITE_CONVEX_URL in frontend/.env.local
+//   $env:CONVEX_URL = "https://<name>.convex.cloud"     # or CONVEX_URL in .env.local at the repo root
 //   deno run --allow-net --allow-env --allow-read --allow-write --allow-run scripts/setup-account.ts --email you@example.com
 //
 // Options:
@@ -59,7 +59,7 @@ if (import.meta.main) {
   }
   if (secret.startsWith("sk_live_")) die("This script is for a Clerk development instance (sk_test_...). Refusing a live key.");
   const convexUrl = resolveConvexUrl();
-  if (!convexUrl) die("Set CONVEX_URL, or VITE_CONVEX_URL in frontend/.env.local.");
+  if (!convexUrl) die("Set CONVEX_URL, or CONVEX_URL in .env.local at the repo root.");
   const prod = args.prod === true;
 
   // 1. Clerk user -------------------------------------------------------------

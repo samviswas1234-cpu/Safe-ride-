@@ -15,8 +15,7 @@ downloads/
 eggs/
 .eggs/
 lib/
-!frontend/src/lib/
-!frontend/convex/lib/
+!convex/lib/
 lib64/
 parts/
 sdist/
@@ -232,3 +231,10 @@ supabase/.temp/
 
 # Clerk user import/export (clerk migrate) writes password hashes here
 .clerk/
+
+# Convex local state and env
+.convex/
+convex.json
+.env.local
+node_modules/
+deno.lock

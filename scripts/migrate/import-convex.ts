@@ -9,10 +9,10 @@
 //   --allow-unowned   devices whose owner has no Clerk user import without an owner
 //
 // Expects a fresh Convex deployment (counts are totals per table). Afterwards run
-//   npx convex run migrations:clearStaging     (from frontend/, add --prod if needed)
+//   npx convex run migrations:clearStaging     (from the repo root, add --prod if needed)
 // and delete .saferide/migration/ and .clerk/migrate/.
 import { parseArgs } from "jsr:@std/cli@1/parse-args";
-import { clerk, convexRun, die, FRONTEND_DIR, runConvexCli } from "../convex-cli.ts";
+import { clerk, convexRun, die, REPO_DIR, runConvexCli } from "../convex-cli.ts";
 import { type ExpectedCounts, type SupabaseExport, toJsonl, transform } from "./transform.ts";
 
 const args = parseArgs(Deno.args, { boolean: ["dry-run", "prod", "allow-unowned"] });
@@ -86,9 +86,9 @@ for (const k of keys) {
   console.log(`${k.padEnd(17)} ${String(result.expected[k]).padStart(8)} ${String(counts[k]).padStart(8)}${bad ? "  MISMATCH" : ""}`);
 }
 if (mismatch) {
-  console.error("\nCounts do not match. apply is idempotent: investigate, then re-run `npx convex run migrations:apply '{}'` from frontend/.");
+  console.error("\nCounts do not match. apply is idempotent: investigate, then re-run `npx convex run migrations:apply '{}'` from the repo root.");
   Deno.exit(1);
 }
-console.log(`\nAll counts match. Now, from ${FRONTEND_DIR}${prod ? " (with --prod)" : ""}:`);
+console.log(`\nAll counts match. Now, from ${REPO_DIR}${prod ? " (with --prod)" : ""}:`);
 console.log("  npx convex run migrations:clearStaging");
 console.log("and delete .saferide/migration/ and .clerk/migrate/ (they hold location data and password hashes).");

@@ -6,7 +6,7 @@ import { anyApi } from "npm:convex@1/server";
 export { anyApi, ConvexHttpClient };
 
 const ROOT = new URL("../", import.meta.url);
-export const FRONTEND_DIR = decodeURIComponent(new URL("frontend/", ROOT).pathname).replace(/^\/(\w:)/, "$1");
+export const REPO_DIR = decodeURIComponent(ROOT.pathname).replace(/^\/(\w:)/, "$1");
 export const SAFERIDE_DIR = new URL(".saferide/", ROOT);
 export const CLERK_API = "https://api.clerk.com/v1";
 
@@ -17,13 +17,13 @@ export function die(message: string): never {
 
 export const npxName = () => (Deno.build.os === "windows" ? "npx.cmd" : "npx");
 
-/** CONVEX_URL, else VITE_CONVEX_URL from frontend/.env.local, else undefined. */
+/** CONVEX_URL from the environment, else from .env.local at the repo root, else undefined. */
 export function resolveConvexUrl(): string | undefined {
   const fromEnv = Deno.env.get("CONVEX_URL");
   if (fromEnv) return fromEnv;
   try {
-    const text = Deno.readTextFileSync(new URL("frontend/.env.local", ROOT));
-    const m = text.match(/^\s*VITE_CONVEX_URL\s*=\s*["']?([^"'\s#]+)/m);
+    const text = Deno.readTextFileSync(new URL(".env.local", ROOT));
+    const m = text.match(/^\s*(?:VITE_)?CONVEX_URL\s*=\s*["']?([^"'\s#]+)/m);
     return m?.[1];
   } catch {
     return undefined;
@@ -45,10 +45,10 @@ export function parseCliJson(stdout: string): unknown {
   throw new Error("Could not find a JSON result in the Convex CLI output.");
 }
 
-/** Run `npx convex <args>` from frontend/. Returns stdout; throws with stderr on failure. */
+/** Run `npx convex <args>` from the repo root. Returns stdout; throws with stderr on failure. */
 export async function runConvexCli(args: string[], prod: boolean): Promise<string> {
   const full = ["convex", ...args, ...(prod && args[0] === "run" ? ["--prod"] : []), ...(prod && args[0] === "import" ? ["--prod"] : [])];
-  const out = await new Deno.Command(npxName(), { args: full, cwd: FRONTEND_DIR, stdout: "piped", stderr: "piped" }).output();
+  const out = await new Deno.Command(npxName(), { args: full, cwd: REPO_DIR, stdout: "piped", stderr: "piped" }).output();
   const dec = new TextDecoder();
   if (!out.success) throw new Error(`npx convex ${args.slice(0, 2).join(" ")} failed:\n${dec.decode(out.stderr).trim()}`);
   return dec.decode(out.stdout);

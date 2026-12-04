@@ -1,5 +1,5 @@
 // Pure transformation: Supabase export JSON -> Convex legacyImport staging rows.
-// Row format is documented in frontend/convex/migrations.ts. No I/O here, so it is unit-tested.
+// Row format is documented in convex/migrations.ts. No I/O here, so it is unit-tested.
 
 export type Iso = string | null;
 export type ExportDevice = {

@@ -1,5 +1,5 @@
 // Checks a SafeRide UNO capture (from scripts/capture-serial.ps1) reading by reading,
-// using the frontend's own parser so the device is held to the exact app contract.
+// using the shared protocol parser (scripts/protocol) so the device is held to the exact contract.
 //
 //   deno run --sloppy-imports --allow-read --allow-net --allow-env --allow-run scripts/device-test.ts [capture.jsonl] [--readings 50] [--forward]
 //
@@ -10,7 +10,7 @@
 // Simulated readings (sim:true) are flagged and never forwarded. diag, event (crash) and ack
 // lines are not readings: they are listed in their own sections and never counted.
 import { parseArgs } from "jsr:@std/cli@1/parse-args";
-import { parseTelemetryLine } from "../frontend/src/lib/telemetryValidation.ts";
+import { parseTelemetryLine } from "./protocol/telemetryValidation.ts";
 
 const args = parseArgs(Deno.args, { string: ["readings"], boolean: ["forward", "direct", "prod"] });
 const file = String(args._[0] ?? new URL("../.saferide/capture.jsonl", import.meta.url).pathname.replace(/^\/(\w:)/, "$1"));

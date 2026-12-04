@@ -8,7 +8,7 @@ import {
   type GpsNoFixMessage,
   type GpsTelemetry,
   type Telemetry,
-} from "./serialProtocol";
+} from "./serialProtocol.ts";
 
 /** Thrown internally for any field that breaks the protocol. Never escapes this module. */
 class InvalidTelemetry extends Error {}

@@ -1,7 +1,7 @@
-// Run from the repo root: deno test --sloppy-imports frontend/tests
+// Run from the repo root: deno test scripts/protocol
 import { assert, assertEquals } from "jsr:@std/assert@1";
-import { LineSplitter } from "../src/lib/serialProtocol.ts";
-import { parseTelemetryLine } from "../src/lib/telemetryValidation.ts";
+import { LineSplitter } from "./serialProtocol.ts";
+import { parseTelemetryLine } from "./telemetryValidation.ts";
 
 const H = '"device":"SafeRide-UNO","fw":"1.2.0"';
 const line = (rest: string) => `{${H},${rest}}`;
