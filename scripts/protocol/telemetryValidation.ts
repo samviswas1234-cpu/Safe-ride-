@@ -1,6 +1,8 @@
 import {
   MAX_LINE_LENGTH,
+  STATUS_VALUES,
   type AckMessage,
+  type ConfigMessage,
   type CrashSource,
   type DiagEvent,
   type DiagMessage,
@@ -15,7 +17,7 @@ class InvalidTelemetry extends Error {}
 
 const MAX_TEXT_LENGTH = 32;
 /** Ack error/info text from the device. Lines are capped at MAX_LINE_LENGTH anyway. */
-const MAX_ACK_TEXT_LENGTH = 120;
+const MAX_ACK_TEXT_LENGTH = 200;
 /** Satellites in view: GPS+GLONASS+others never approach this. */
 const MAX_SATS_VIEW = 99;
 /** Crash speeds are km/h. Anything above this is a corrupt reading. */
@@ -55,6 +57,24 @@ function readOptionalNumber(
   }
   if (integer && !Number.isInteger(value)) fail(`invalid ${key}`);
   return value;
+}
+
+/** Absent or null -> null. Otherwise must be a finite number in [min, max] (optionally an integer). */
+function readOptionalRange(o: Record<string, unknown>, key: string, min: number, max: number, integer = true): number | null {
+  const value = o[key];
+  if (value === undefined || value === null) return null;
+  if (typeof value !== "number" || !Number.isFinite(value) || value < min || value > max) fail(`invalid ${key}`);
+  if (integer && !Number.isInteger(value)) fail(`invalid ${key}`);
+  return value;
+}
+
+/** Absent or null -> null. Otherwise must be one of the allowed strings. */
+function readOptionalEnum<T extends string>(o: Record<string, unknown>, key: string, allowed: readonly T[]): T | null {
+  const value = o[key];
+  if (value === undefined || value === null) return null;
+  const found = allowed.find((a) => a === value);
+  if (found === undefined) fail(`invalid ${key}`);
+  return found;
 }
 
 /** Absent -> false. Otherwise must be a boolean. */
@@ -169,6 +189,46 @@ function parseDiag(o: Record<string, unknown>, device: string | null, fw: string
     free_ram: readRequiredInteger(o, "free_ram"),
     i2c_err,
     imu,
+    // Optional: firmware before 2.0.0 has no Wi-Fi/cloud fields.
+    wifi: readOptionalEnum(o, "wifi", ["off", "connecting", "connected"] as const),
+    rssi: readOptionalRange(o, "rssi", -127, 0),
+    cloud: readOptionalEnum(o, "cloud", ["off", "ready", "auth_failed", "error"] as const),
+    uploads_ok: readOptionalNumber(o, "uploads_ok", true),
+    uploads_failed: readOptionalNumber(o, "uploads_failed", true),
+    last_http: readOptionalRange(o, "last_http", 100, 599),
+  };
+}
+
+/** Required string of at most maxLength characters; may be empty (nothing configured yet). */
+function readConfigText(o: Record<string, unknown>, key: string, maxLength: number): string {
+  const value = o[key];
+  if (typeof value !== "string" || value.length > maxLength) fail(`invalid ${key}`);
+  return value;
+}
+
+function readRequiredBoolean(o: Record<string, unknown>, key: string): boolean {
+  const value = o[key];
+  if (typeof value !== "boolean") fail(`invalid ${key}`);
+  return value;
+}
+
+function parseConfig(o: Record<string, unknown>, device: string | null, fw: string | null): ConfigMessage {
+  const interval = o.interval;
+  if (typeof interval !== "number" || !Number.isInteger(interval) || interval < 5 || interval > 3600) {
+    fail("invalid interval");
+  }
+  const cloud = o.cloud;
+  if (cloud !== "on" && cloud !== "off") fail("invalid cloud");
+  return {
+    type: "config",
+    device,
+    fw,
+    ssid: readConfigText(o, "ssid", 32),
+    url: readConfigText(o, "url", 95),
+    interval,
+    cloud,
+    token_set: readRequiredBoolean(o, "token_set"),
+    pass_set: readRequiredBoolean(o, "pass_set"),
   };
 }
 
@@ -224,8 +284,9 @@ function parseFields(o: Record<string, unknown>): Telemetry {
 
   if (type === "status") {
     const status = o.status;
-    if (status !== "boot" && status !== "no_gps_data") fail("invalid status");
-    return { type: "status", device, fw, status };
+    const known = STATUS_VALUES.find((v) => v === status);
+    if (known === undefined) fail("invalid status");
+    return { type: "status", device, fw, status: known };
   }
   if (type === "gps") {
     return parseGps(o, device, fw);
@@ -238,6 +299,9 @@ function parseFields(o: Record<string, unknown>): Telemetry {
   }
   if (type === "ack") {
     return parseAck(o, device, fw);
+  }
+  if (type === "config") {
+    return parseConfig(o, device, fw);
   }
   return fail("unknown message type");
 }

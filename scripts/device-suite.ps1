@@ -1,23 +1,29 @@
 #requires -Version 7
 <#
-Automated on-device test suite for the SafeRide UNO firmware 1.2.0.
+Automated on-device test suite for the SafeRide ESP32 firmware 2.0.0.
 
   .\scripts\device-suite.ps1 -Port COM4
 
-Opens the port (this resets the UNO), waits for the boot line, then runs every test
+Opens the port (this resets the ESP32: the script pulses a clean hard reset), waits for the boot line, then runs every test
 below, sending commands and asserting on the parsed JSON lines. Prints
 PASS/FAIL/WARN per test and a summary, writes the raw serial log plus results to
 .saferide\suite-<timestamp>.log, and exits 1 if any test failed. Takes about 2 minutes
 (the cooldown/alert-expiry test waits 31 s; use -SkipSlow to skip it).
 
-Close gps.html / the Arduino Serial Monitor first: only one program can hold the port.
+Close the Arduino Serial Monitor first: only one program can hold the port.
 Real-GPS tests need the GPS wired and sending (a fix is NOT required). Impact detection
 (MPU-6050) and the OLED alert/SIM screens cannot be asserted from serial: see the notes
 printed at the end.
+
+Cloud config tests (config, interval, token, url, ssid, cloud) run WITHOUT Wi-Fi and never
+change the saved configuration: they only send values the device must reject (plus the current
+interval, unchanged). If the device is already provisioned with `cloud on`, the simulated
+crashes and gps lines this suite produces are uploaded like any other (simulated crashes are
+stored by the server as test events; sim:true gps lines are not uploaded).
 #>
 param(
   [string]$Port = "COM4",
-  [string]$ExpectFw = "1.2.0",
+  [string]$ExpectFw = "2.0.0",
   [switch]$SkipSlow
 )
 
@@ -40,12 +46,17 @@ $script:warns = [Collections.Generic.List[string]]::new()
 function Log([string]$s) { $logW.WriteLine(("[+{0,7}ms] {1}" -f $sw.ElapsedMilliseconds, $s)) }
 
 $sp = [IO.Ports.SerialPort]::new($Port, 115200, 'None', 8, 'One')
-$sp.DtrEnable = $true
+$sp.DtrEnable = $false     # DTR low keeps GPIO0 high: the board boots the app, not the bootloader
+$sp.RtsEnable = $false
 $sp.NewLine = "`n"
 try { $sp.Open() } catch {
   Write-Error "Could not open ${Port}: $($_.Exception.Message) (is another program using it?)"
   exit 1
 }
+# Clean hard reset (esptool style): RTS low pulls EN low. Harmless on boards without auto-reset.
+$sp.RtsEnable = $true
+Start-Sleep -Milliseconds 120
+$sp.RtsEnable = $false
 
 # ------------------------------------------------------------ plumbing ---
 function Pump {
@@ -116,6 +127,10 @@ function AckP([string]$name) { return { param($o) $o.type -eq 'ack' -and $o.cmd 
 function EventP([string]$ev) { return { param($o) $o.type -eq 'event' -and $o.event -eq $ev }.GetNewClosure() }
 function DiagP([string]$ev) { return { param($o) $o.type -eq 'diag' -and $o.event -eq $ev }.GetNewClosure() }
 $GpsP = { param($o) $o.type -eq 'gps' }
+$diagKeys = 'oled', 'imu', 'gps_chars', 'gps_ok', 'gps_bad', 'uptime_s', 'free_ram', 'wifi', 'rssi', 'cloud', 'uploads_ok', 'uploads_failed', 'last_http'
+$script:cfgKeys = 'ssid', 'url', 'interval', 'cloud', 'token_set', 'pass_set'
+# Markers sent in the rejection tests: they must never appear in any device output.
+$script:leakMarkers = @('ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789', 'PASSMARKER', 'SSIDMARKER')
 $SimGpsP = { param($o) $o.type -eq 'gps' -and $o.sim -eq $true }
 
 # Expect an ack for $name after mark $m; returns the line.
@@ -178,7 +193,7 @@ function Run-Test([string]$name, [scriptblock]$body, [bool]$cleanFirst = $true) 
 
 # ----------------------------------------------------------------- tests ---
 $i2cMeaning = @{
-  2 = 'address not acknowledged: check OLED wiring (SDA A4, SCL A5), power, I2C address 0x3C vs 0x3D'
+  2 = 'address not acknowledged: check OLED wiring (SDA GPIO21, SCL GPIO22), power, I2C address 0x3C vs 0x3D'
   3 = 'data not acknowledged'
   4 = 'other I2C bus error'
   5 = 'I2C timeout: bus stuck (SDA/SCL held low)'
@@ -186,12 +201,12 @@ $i2cMeaning = @{
 
 Write-Host "SafeRide device suite on $Port, expecting fw $ExpectFw. Log: $logPath" -ForegroundColor Gray
 Log "suite start port=$Port expectFw=$ExpectFw"
-Write-Host 'Waiting for boot (opening the port resets the UNO)...' -ForegroundColor Gray
+Write-Host 'Waiting for boot (opening the port resets the ESP32)...' -ForegroundColor Gray
 
 Run-Test 'boot_line' {
   $b = Wait-For 0 { param($o) $o.type -eq 'status' -and $o.status -eq 'boot' } 8000
   Assert $b 'no {"type":"status","status":"boot"} line within 8 s of opening the port (board not reset? wrong port/baud?)'
-  Assert ($b.o.device -eq 'SafeRide-UNO') "device is '$($b.o.device)'"
+  Assert ($b.o.device -eq 'SafeRide-ESP32') "device is '$($b.o.device)'"
   Assert ($b.o.fw -eq $ExpectFw) "fw is '$($b.o.fw)', expected '$ExpectFw'"
   return "boot line, fw $($b.o.fw)"
 } $false
@@ -200,21 +215,21 @@ Run-Test 'boot_diag' {
   $d = Wait-For 0 (DiagP 'boot') 8000
   Assert $d 'no diag event:"boot" after the boot line (OLED self-test takes ~2 s)'
   $o = $d.o
-  foreach ($k in 'oled', 'imu', 'gps_chars', 'gps_ok', 'gps_bad', 'uptime_s', 'free_ram') { Assert (Has $o $k) "boot diag missing field '$k'" }
+  foreach ($k in $diagKeys) { Assert (Has $o $k) "boot diag missing field '$k'" }
   Assert ($o.oled -in 'ok', 'missing') "oled='$($o.oled)'"
   Assert ($o.imu -in 'ok', 'none') "imu='$($o.imu)'"
   Assert ($d.raw -match '"oled":"[a-z]+","imu":"') 'imu must directly follow oled'
   foreach ($k in 'gps_chars', 'gps_ok', 'gps_bad', 'uptime_s', 'free_ram') { Assert (IsNum $o.$k) "$k is not a number" }
-  Assert ($o.free_ram -gt 200) "free_ram only $($o.free_ram) bytes: stack/heap collision risk"
+  Assert ($o.free_ram -gt 20000) "free_ram only $($o.free_ram) bytes of heap: expected > 20000"
   Assert ($o.uptime_s -le 15) "uptime_s=$($o.uptime_s) on boot diag: board did not just reset"
   return "oled=$($o.oled) imu=$($o.imu) free_ram=$($o.free_ram)"
 } $false
 
 Run-Test 'gps_schema' {
   $g = Wait-For $script:lines.Count $GpsP 5000
-  Assert $g 'no real gps line within 5 s (status no_gps_data means no bytes from the GPS: check NEO-6M TX -> D2 and power)'
+  Assert $g 'no real gps line within 5 s (status no_gps_data means no bytes from the GPS: check NEO-6M TX -> GPIO16 and power)'
   $o = $g.o
-  Assert ($o.device -eq 'SafeRide-UNO' -and $o.fw -eq $ExpectFw) 'bad header'
+  Assert ($o.device -eq 'SafeRide-ESP32' -and $o.fw -eq $ExpectFw) 'bad header'
   Assert ($o.fix -is [bool]) 'fix is not a boolean'
   foreach ($k in 'satellites', 'sats_view', 'hdop', 'age_ms') { Assert (Has $o $k) "gps line missing '$k'" }
   Assert ($g.raw -match '"satellites":[^,]+,"sats_view":') 'sats_view must directly follow satellites'
@@ -250,7 +265,7 @@ Run-Test 'diag_periodic' {
   $p = @(Wait-N 0 (DiagP 'periodic') 2 14000)
   Assert ($p.Count -ge 1) 'no diag event:"periodic" within the first ~26 s'
   $o = $p[0].o
-  foreach ($k in 'oled', 'imu', 'gps_chars', 'gps_ok', 'gps_bad', 'uptime_s', 'free_ram') { Assert (Has $o $k) "periodic diag missing '$k'" }
+  foreach ($k in $diagKeys) { Assert (Has $o $k) "periodic diag missing '$k'" }
   if ($p.Count -ge 2) {
     $dt = $p[1].t - $p[0].t
     Assert ($dt -ge 9000 -and $dt -le 11500) "periodic diag spacing $dt ms, expected ~10000"
@@ -283,7 +298,7 @@ Run-Test 'cmd_help' {
   $m = Send-Cmd 'help()'
   $a = Expect-Ack $m 'help' $true
   Assert ($a.o.info -is [string] -and $a.o.info.Length -gt 10) 'help ack has no info text'
-  foreach ($c in 'status', 'diag', 'crash', 'cancel', 'sim', 'selftest') { Assert ($a.o.info -match $c) "help info does not mention $c" }
+  foreach ($c in 'status', 'diag', 'crash', 'cancel', 'sim', 'selftest', 'config', 'forget', 'ssid', 'pass', 'token', 'url', 'cloud', 'interval') { Assert ($a.o.info -match $c) "help info does not mention $c" }
   return "info: $($a.o.info)"
 }
 
@@ -305,7 +320,15 @@ Run-Test 'cmd_diag' {
   $d = Wait-For $m (DiagP 'request') 1500
   Assert $d 'no diag request line after diag()'
   Assert ($a.idx -lt $d.idx) 'diag line came before the ack'
-  foreach ($k in 'oled', 'imu', 'gps_chars', 'gps_ok', 'gps_bad', 'uptime_s', 'free_ram') { Assert (Has $d.o $k) "diag missing '$k'" }
+  foreach ($k in $diagKeys) { Assert (Has $d.o $k) "diag missing '$k'" }
+  $o = $d.o
+  Assert ($o.wifi -in 'off', 'connecting', 'connected') "wifi='$($o.wifi)'"
+  Assert ($o.cloud -in 'off', 'ready', 'auth_failed', 'error') "cloud='$($o.cloud)'"
+  Assert (($null -eq $o.rssi) -or ((IsNum $o.rssi) -and $o.rssi -lt 0)) "rssi invalid: $($o.rssi)"
+  foreach ($k in 'uploads_ok', 'uploads_failed') { Assert ((IsNum $o.$k) -and $o.$k -ge 0) "$k invalid: $($o.$k)" }
+  Assert (($null -eq $o.last_http) -or ((IsNum $o.last_http) -and $o.last_http -ge 100 -and $o.last_http -le 599)) "last_http invalid: $($o.last_http)"
+  if ($o.wifi -eq 'off') { Assert ($null -eq $o.rssi) 'rssi must be null while wifi is off' }
+  Assert ($d.raw -match '"free_ram":\d+,"wifi":"[a-z]+","rssi":(null|-\d+),"cloud":"[a-z_]+","uploads_ok":\d+,"uploads_failed":\d+,"last_http":(null|\d+)') 'wifi/cloud fields missing or out of order after free_ram'
   return "diag request: uptime $($d.o.uptime_s) s, free_ram $($d.o.free_ram)"
 }
 
@@ -329,22 +352,22 @@ Run-Test 'cmd_case_crlf_whitespace' {
 }
 
 Run-Test 'cmd_too_long' {
-  $long = 'x' * 60
+  $long = 'x' * 300
   $m = Send-Cmd $long
   $a = Wait-For $m { param($o) $o.type -eq 'ack' } 1500
-  Assert ($a -and $a.o.ok -eq $false -and $a.o.error -eq 'too long') "60-char line not rejected as 'too long': $($a.raw)"
+  Assert ($a -and $a.o.ok -eq $false -and $a.o.error -eq 'too long') "300-char line not rejected as 'too long': $($a.raw)"
   $m = Send-Cmd 'help()'                   # the device must be back to normal after the discard
   [void](Expect-Ack $m 'help' $true)
-  $edge = 'sim(' + (' ' * 34) + '0)'
-  Assert ($edge.Length -eq 40) 'test bug: edge command is not 40 chars'
+  $edge = 'sim(' + (' ' * 194) + '0)'
+  Assert ($edge.Length -eq 200) 'test bug: edge command is not 200 chars'
   $m = Send-Cmd $edge
-  [void](Expect-Ack $m 'sim' $true)        # exactly 40 chars is accepted
-  $over = 'sim(' + (' ' * 35) + '0)'
-  Assert ($over.Length -eq 41) 'test bug: over-length command is not 41 chars'
+  [void](Expect-Ack $m 'sim' $true)        # exactly 200 chars is accepted
+  $over = 'sim(' + (' ' * 195) + '0)'
+  Assert ($over.Length -eq 201) 'test bug: over-length command is not 201 chars'
   $m = Send-Cmd $over
   $b = Wait-For $m { param($o) $o.type -eq 'ack' } 1500
-  Assert ($b -and $b.o.ok -eq $false -and $b.o.error -eq 'too long') "41-char line not rejected: $($b.raw)"
-  return '41+ chars rejected, 40 accepted, recovers afterwards'
+  Assert ($b -and $b.o.ok -eq $false -and $b.o.error -eq 'too long') "201-char line not rejected: $($b.raw)"
+  return '201+ chars rejected, 200 accepted, recovers afterwards'
 }
 
 Run-Test 'sim_bad_args' {
@@ -512,6 +535,107 @@ if (-not $SkipSlow) {
   Write-Host 'SKIP cooldown_and_alert_expiry — -SkipSlow' -ForegroundColor DarkGray
 }
 
+# ---- cloud configuration (no Wi-Fi needed; nothing here changes the saved settings) ----
+function Get-Config([string]$why) {
+  $m = Send-Cmd 'config'
+  $a = Expect-Ack $m 'config' $true
+  $c = Wait-For $m { param($o) $o.type -eq 'config' } 1500
+  if (-not $c) { throw "no config line ($why)" }
+  if ($c.idx -lt $a.idx) { throw "config line came before the ack ($why)" }
+  return $c
+}
+
+# Send a command that must be rejected; returns the ack. Settings must not have changed.
+function Expect-Reject([string]$cmd, [string]$name, [string]$err) {
+  $m = Send-Cmd $cmd
+  $a = Wait-For $m (AckP $name) 1500
+  if (-not $a) { throw "no ack for the rejected command '$name'" }
+  if ($a.o.ok -ne $false) { throw "'$name' was accepted but must be rejected: $($a.raw)" }
+  if ($err -and $a.o.error -ne $err) { throw "'$name' error '$($a.o.error)', expected '$err'" }
+  foreach ($mk in $script:leakMarkers) { if ($a.raw -like "*$mk*") { throw "the ack echoed a value that was sent to '$name'" } }
+  return $a
+}
+
+Run-Test 'cmd_config' {
+  $c = Get-Config 'first'
+  $o = $c.o
+  foreach ($k in $script:cfgKeys) { Assert (Has $o $k) "config line missing '$k'" }
+  Assert ($o.device -eq 'SafeRide-ESP32' -and $o.fw -eq $ExpectFw) 'bad header on the config line'
+  Assert (($o.ssid -is [string]) -and $o.ssid.Length -le 32) 'ssid invalid'
+  Assert (($o.url -is [string]) -and $o.url.Length -le 95) 'url invalid'
+  Assert ((IsNum $o.interval) -and $o.interval -ge 5 -and $o.interval -le 3600) "interval invalid: $($o.interval)"
+  Assert ($o.cloud -in 'on', 'off') "cloud='$($o.cloud)'"
+  Assert (($o.token_set -is [bool]) -and ($o.pass_set -is [bool])) 'token_set/pass_set must be booleans'
+  Assert ($c.raw -notmatch '[0-9a-f]{64}') 'the config line contains a 64-hex string (token leak?)'
+  Assert ($c.raw -notmatch '"(token|pass)":') 'the config line has a token/pass field: secrets must not be sent'
+  if ($o.cloud -eq 'on') { Assert ($o.token_set -and $o.ssid -and $o.url) 'cloud is on but ssid/token/url are not all set' }
+  # command word is case-insensitive and the empty-parens form is accepted
+  $m = Send-Cmd 'CONFIG'
+  [void](Expect-Ack $m 'config' $true)
+  $m = Send-Cmd 'config()'
+  [void](Expect-Ack $m 'config' $true)
+  Expect-Reject 'config now' 'config' 'bad args' | Out-Null
+  if ($o.cloud -eq 'on') { Warn 'cloud is ON: the simulated crashes in this run were uploaded as test events' }
+  return "ssid='$($o.ssid)' interval=$($o.interval) cloud=$($o.cloud) token_set=$($o.token_set) pass_set=$($o.pass_set)"
+}
+
+Run-Test 'cmd_interval_validation' {
+  $before = (Get-Config 'before').o
+  foreach ($c in 'interval 4', 'interval 0', 'interval -5', 'interval 3601', 'interval 99999', 'interval abc', 'interval 5.5', 'interval 10s', 'interval') {
+    Expect-Reject $c 'interval' 'interval must be 5..3600' | Out-Null
+  }
+  $after = (Get-Config 'after rejects').o
+  Assert ($after.interval -eq $before.interval) "interval changed from $($before.interval) to $($after.interval) by rejected commands"
+  # a valid value is accepted: re-send the current one so the saved setting stays as it was
+  $m = Send-Cmd "interval $($before.interval)"
+  [void](Expect-Ack $m 'interval' $true)
+  Assert ((Get-Config 'after valid').o.interval -eq $before.interval) 'interval changed by re-sending the same value'
+  return '9 invalid forms rejected; current value re-accepted; setting unchanged'
+}
+
+Run-Test 'cmd_token_validation' {
+  $before = Get-Config 'before'
+  $err = 'token must be 64 lowercase hex characters'
+  $good = '0123456789abcdef'
+  foreach ($c in 'token', "token $('a' * 63)", "token $('a' * 65)", "token $($script:leakMarkers[0])", "token $('g' * 64)",
+                 "token $($good * 4 -replace '0','-')", "token $good$good$good$($good.Substring(0,15)) ") {
+    Expect-Reject $c 'token' $err | Out-Null
+  }
+  Assert ((Get-Config 'after').raw -eq $before.raw) 'the config changed after rejected token commands'
+  return 'short, long, empty, uppercase, non-hex tokens rejected; nothing echoed; config unchanged'
+}
+
+Run-Test 'cmd_ssid_pass_url_validation' {
+  $before = Get-Config 'before'
+  Expect-Reject 'ssid' 'ssid' 'ssid empty' | Out-Null
+  Expect-Reject ("ssid SSIDMARKER" + ('x' * 30)) 'ssid' 'ssid too long' | Out-Null
+  Expect-Reject ("pass PASSMARKER" + ('x' * 60)) 'pass' 'pass too long' | Out-Null
+  Expect-Reject 'url http://example.convex.site' 'url' 'url must start with https://' | Out-Null
+  Expect-Reject 'url ftp://example.convex.site' 'url' 'url must start with https://' | Out-Null
+  Expect-Reject 'url example.convex.site' 'url' 'url must start with https://' | Out-Null
+  Expect-Reject 'url https://' 'url' 'url has no host' | Out-Null
+  Expect-Reject 'url https:///' 'url' 'url has no host' | Out-Null
+  Expect-Reject ('url https://' + ('a' * 90) + '.convex.site') 'url' 'url too long' | Out-Null
+  Expect-Reject 'url https://exa mple.convex.site' 'url' 'url has invalid characters' | Out-Null
+  Expect-Reject 'cloud maybe' 'cloud' 'usage: cloud on|off' | Out-Null
+  Expect-Reject 'cloud' 'cloud' 'usage: cloud on|off' | Out-Null
+  Assert ((Get-Config 'after').raw -eq $before.raw) 'the config changed after rejected commands'
+  return '12 invalid ssid/pass/url/cloud commands rejected, config unchanged'
+}
+
+Run-Test 'cmd_config_parsing_case' {
+  # The device lower-cases only the command word. Rejected commands cannot show that on their own, so
+  # check that a mixed-case word is recognised (an unknown command would say 'unknown command').
+  $m = Send-Cmd 'InTeRvAl 2'
+  $a = Wait-For $m (AckP 'interval') 1500
+  Assert ($a -and $a.o.error -eq 'interval must be 5..3600') "mixed-case 'InTeRvAl' not recognised: $($a.raw)"
+  $m = Send-Cmd 'Token ABCDEF'
+  $a = Wait-For $m (AckP 'token') 1500
+  Assert ($a -and $a.o.error -match 'lowercase hex') "mixed-case 'Token' not recognised: $($a.raw)"
+  return 'config command words are case-insensitive'
+}
+
+
 Run-Test 'selftest' {
   $d = (Get-Diag 'selftest precheck').o
   $m = Send-Cmd 'selftest()'
@@ -545,11 +669,20 @@ Run-Test 'crash_id_sequence' {
   return "$($ev.Count) crash ids sequential from 1"
 } $false
 
+Run-Test 'no_secret_leak' {
+  Pump
+  foreach ($l in $script:lines) {
+    Assert ($l.raw -notmatch '[0-9a-f]{64}') "a 64-hex string appeared in device output (token leak?): line $($l.idx)"
+    foreach ($mk in $script:leakMarkers) { Assert ($l.raw -notlike "*$mk*") "test marker '$mk' was echoed by the device (line $($l.idx))" }
+  }
+  return "no token-like string or test marker in $($script:lines.Count) device lines"
+} $false
+
 Run-Test 'protocol_headers' {
   Pump
   $boot = $script:lines | Where-Object { $_.o -and $_.o.type -eq 'status' -and $_.o.status -eq 'boot' } | Select-Object -First 1
   Assert $boot 'no boot line'
-  $bad = @($script:lines | Where-Object { $_.idx -ge $boot.idx -and (-not $_.o -or $_.o.device -ne 'SafeRide-UNO' -or $_.o.fw -ne $ExpectFw -or -not $_.o.type) })
+  $bad = @($script:lines | Where-Object { $_.idx -ge $boot.idx -and (-not $_.o -or $_.o.device -ne 'SafeRide-ESP32' -or $_.o.fw -ne $ExpectFw -or -not $_.o.type) })
   Assert ($bad.Count -eq 0) "line without a valid header/JSON: $($bad[0].raw)"
   $types = ($script:lines | Where-Object { $_.o } | ForEach-Object { $_.o.type } | Sort-Object -Unique) -join ','
   return "all $($script:lines.Count) lines have the header; types seen: $types"
@@ -564,7 +697,7 @@ $warnN = ($script:results | ForEach-Object { $_.warns.Count } | Measure-Object -
 $sum = "SUMMARY: $pass passed, $fail failed, $warnN warning(s), $($script:results.Count) tests in $([int]($sw.ElapsedMilliseconds / 1000)) s"
 Write-Host ''
 Write-Host $sum -ForegroundColor $(if ($fail) { 'Red' } else { 'Green' })
-Write-Host 'Not verifiable over serial (check by eye / hardware): OLED alert screen (CRASH / DETECTED or SIMULATED / "cancel() to clear") and its return to the normal screen; the " SIM" marker and Sats:<used>/<in view> line; MPU-6050 impact detection (needs the sensor fitted; shake test > 4 g).' -ForegroundColor Gray
+Write-Host 'Not verifiable over serial (check by eye / hardware): real Wi-Fi/TLS uploads (use scripts/provision-esp32.ps1, then watch diag uploads_ok and last_http), the Wi-Fi/cloud indicator in the top-right of the OLED; OLED alert screen (CRASH / DETECTED or SIMULATED / "cancel() to clear") and its return to the normal screen; the " SIM" marker and Sats:<used>/<in view> line; MPU-6050 impact detection (needs the sensor fitted; shake test > 4 g).' -ForegroundColor Gray
 Log $sum
 foreach ($r in $script:results) { Log ("RESULT {0} {1} — {2}" -f $r.status, $r.name, $r.detail) }
 $logW.Close()

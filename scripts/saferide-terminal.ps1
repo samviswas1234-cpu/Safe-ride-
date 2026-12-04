@@ -1,17 +1,21 @@
 #requires -Version 7
 <#
-Interactive serial terminal for the SafeRide UNO (firmware 1.2.0+).
+Interactive serial terminal for the SafeRide ESP32 (firmware 2.0.0+).
 
   .\scripts\saferide-terminal.ps1 -Port COM4
   .\scripts\saferide-terminal.ps1 -Port COM4 -Send "crash()","cancel()" -Seconds 5
 
 Every device line is printed with a timestamp, colour coded:
-  crash events red, acks green (ok) / yellow (error), diag cyan, gps white (with a
-  short summary), everything else gray. Type device commands (crash(), sim(40),
-  help() ...) at the prompt; they are sent terminated by "\n".
+  crash events red, acks green (ok) / yellow (error), diag cyan, config blue, gps white
+  (with a short summary), everything else gray. Type device commands (crash(), sim(40),
+  help(), config, interval 10 ...) at the prompt; they are sent terminated by "\n".
+  Cloud commands: ssid <name>, pass <password>, token <64 hex>, url <https://...convex.site>,
+  cloud on|off, interval <5..3600>, config, forget. Do not use :log while typing passwords
+  or tokens (it records device output only, but prefer scripts/provision-esp32.ps1 for secrets).
 Local commands: :quit  :help  :log <file>  (append raw device lines to a file)
 
-Opening the port resets the UNO, so the terminal waits for the boot line (max 8 s)
+Opening the port resets the ESP32 (the script pulses a clean hard reset; pass -NoReset to
+skip it), so the terminal waits for the boot line (max 10 s)
 before sending anything. Close gps.html / the Arduino Serial Monitor first: only
 one program can hold the port. Non-interactive mode (-Send) never reads the keyboard.
 #>
@@ -19,6 +23,7 @@ param(
   [string]$Port = "COM4",
   [string[]]$Send,          # non-interactive: send these commands, print for -Seconds, exit
   [int]$Seconds = 5,
+  [switch]$NoReset,         # do not pulse the ESP32 reset line when opening the port
   [string]$Log              # optional file to append raw lines to
 )
 
@@ -26,12 +31,18 @@ $ErrorActionPreference = 'Stop'
 $inv = [Globalization.CultureInfo]::InvariantCulture
 
 $sp = New-Object System.IO.Ports.SerialPort $Port, 115200, 'None', 8, 'One'
-$sp.DtrEnable = $true
+$sp.DtrEnable = $false     # DTR low keeps GPIO0 high so the board boots the app
+$sp.RtsEnable = $false
 $sp.NewLine = "`n"
 $sp.ReadTimeout = 50
 try { $sp.Open() } catch {
   Write-Error "Could not open ${Port}: $($_.Exception.Message) (is another program using it?)"
   exit 1
+}
+if (-not $NoReset) {
+  $sp.RtsEnable = $true      # RTS low pulls EN low: clean hard reset (esptool style)
+  Start-Sleep -Milliseconds 120
+  $sp.RtsEnable = $false
 }
 
 $script:rx = ''              # partial incoming line
@@ -65,10 +76,22 @@ function Get-Summary($o) {
     }
     'diag' {
       $t = "diag $($o.event) oled=$($o.oled) imu=$($o.imu) gps_ok=$($o.gps_ok) gps_bad=$($o.gps_bad) up=$($o.uptime_s)s ram=$($o.free_ram)"
+      if ($null -ne $o.wifi) {
+        $t += " wifi=$($o.wifi)"
+        if ($null -ne $o.rssi) { $t += " rssi=$($o.rssi)" }
+        $t += " cloud=$($o.cloud) up_ok=$($o.uploads_ok) up_fail=$($o.uploads_failed) http=$(if ($null -ne $o.last_http) { $o.last_http } else { '-' })"
+      }
       if ($null -ne $o.i2c_err) { $t += " i2c_err=$($o.i2c_err)" }
       return $t
     }
-    'status' { return "status $($o.status)" }
+    'status' {
+      $t = "status $($o.status)"
+      if ($null -ne $o.http) { $t += " (HTTP $($o.http))" }
+      return $t
+    }
+    'config' {
+      return "config ssid='$($o.ssid)' url=$($o.url) interval=$($o.interval)s cloud=$($o.cloud) token_set=$($o.token_set) pass_set=$($o.pass_set)"
+    }
   }
   return $null
 }
@@ -80,6 +103,7 @@ function Get-Color($o) {
     'diag'  { return 'Cyan' }
     'gps'   { return 'White' }
     'status' { return 'Magenta' }
+    'config' { return 'Blue' }
   }
   return 'DarkGray'
 }
@@ -131,12 +155,13 @@ function Send-Cmd([string]$cmd) {
 
 function Show-Help {
   Write-Host 'Device commands: help() status() diag() crash() cancel() sim(speed) sim(lat,lon,speed) sim(off) selftest()' -ForegroundColor Gray
+  Write-Host 'Cloud commands:  config  forget  ssid <name>  pass <pw>  token <hex>  url <https://...>  cloud on|off  interval <5-3600>' -ForegroundColor Gray
   Write-Host 'Local commands:  :quit  :help  :log <file>' -ForegroundColor Gray
 }
 
 try {
   Write-Host "Connected to $Port (115200). Waiting for boot line..." -ForegroundColor Gray
-  Wait-Boot 8000
+  Wait-Boot 10000
 
   if ($Send) {
     foreach ($c in $Send) {

@@ -10,10 +10,10 @@ export type TI = ReturnType<T["withIdentity"]>;
 export const DAY = 864e5;
 export const CODE = "0123456789abcdef0123456789abcdef";
 export const GPS = {
-  device: "SafeRide-UNO", fw: "1.0.0", type: "gps", fix: true,
+  device: "SafeRide-ESP32", fw: "1.0.0", type: "gps", fix: true,
   lat: 8.7642, lon: 78.1348, speed_kmph: 0.8, satellites: 7, hdop: 1.2, age_ms: 450,
 };
-export const HEAD = { device: "SafeRide-UNO", fw: "1.2.0", type: "event" };
+export const HEAD = { device: "SafeRide-ESP32", fw: "1.2.0", type: "event" };
 export const CRASH = {
   ...HEAD, event: "crash", id: 3, source: "gps_decel",
   speed_before: 62.5, speed_after: 1.2, peak_g: null, lat: 8.7642, lon: 78.1348,

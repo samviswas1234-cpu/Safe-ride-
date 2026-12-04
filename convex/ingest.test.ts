@@ -123,7 +123,7 @@ describe("telemetry.ingest", () => {
 
   test("fix=false stores no coordinates", async () => {
     const r = await send({
-      device: "SafeRide-UNO", fw: "1.0.0", type: "gps", fix: false, satellites: 0, hdop: null, age_ms: null, lat: 8.7, lon: 78.1,
+      device: "SafeRide-ESP32", fw: "1.0.0", type: "gps", fix: false, satellites: 0, hdop: null, age_ms: null, lat: 8.7, lon: 78.1,
     });
     expect(r).toMatchObject({ success: true, fix: false });
     const s = (await statuses())[0];

@@ -1,4 +1,4 @@
-// Wire format for the SafeRide Arduino firmware (docs/ARCHITECTURE.md section 3.3).
+// Wire format for the SafeRide ESP32 firmware (docs/ARCHITECTURE.md section 3.3).
 // The device writes one JSON object per line, at SERIAL_BAUD_RATE.
 
 export const SERIAL_BAUD_RATE = 115200;
@@ -10,15 +10,32 @@ export const CANCEL_COMMAND = "cancel()\n";
 export const MAX_LINE_LENGTH = 512;
 
 interface MessageBase {
-  /** Device name, e.g. "SafeRide-UNO". Null when the firmware omits it. */
+  /** Device name, e.g. "SafeRide-ESP32". Null when the firmware omits it. */
   device: string | null;
-  /** Firmware version, e.g. "1.0.0". Null when the firmware omits it. */
+  /** Firmware version, e.g. "2.0.0". Null when the firmware omits it. */
   fw: string | null;
 }
 
+/**
+ * "boot" and "no_gps_data" are the original statuses. The ESP32 firmware (2.0.0+) adds the
+ * cloud uploader's: wifi_connected, wifi_lost, upload_dropped and auth_failed (these two may
+ * carry an "http" field that this parser ignores), event_expired and event_queue_full.
+ */
+export const STATUS_VALUES = [
+  "boot",
+  "no_gps_data",
+  "wifi_connected",
+  "wifi_lost",
+  "upload_dropped",
+  "auth_failed",
+  "event_expired",
+  "event_queue_full",
+] as const;
+export type StatusValue = (typeof STATUS_VALUES)[number];
+
 export interface StatusMessage extends MessageBase {
   type: "status";
-  status: "boot" | "no_gps_data";
+  status: StatusValue;
 }
 
 /** GPS sentence carrying a position. Unavailable numbers are null. */
@@ -70,6 +87,17 @@ export interface DiagMessage extends MessageBase {
   i2c_err: number | null;
   /** Impact sensor state (firmware 1.2.0+). Null on older firmware. */
   imu: "ok" | "none" | null;
+  /** Wi-Fi state (ESP32 firmware 2.0.0+). Null on older firmware. */
+  wifi: "off" | "connecting" | "connected" | null;
+  /** Signal strength in dBm (negative) while connected; null otherwise. */
+  rssi: number | null;
+  /** Cloud uploader state (2.0.0+). Null on older firmware. */
+  cloud: "off" | "ready" | "auth_failed" | "error" | null;
+  /** Successful / failed upload attempts since boot (2.0.0+). */
+  uploads_ok: number | null;
+  uploads_failed: number | null;
+  /** HTTP status of the last upload that got a reply; null if none yet. */
+  last_http: number | null;
 }
 
 export type CrashSource = "gps_decel" | "impact" | "simulated";
@@ -106,7 +134,22 @@ export interface AckMessage extends MessageBase {
   info: string | null;
 }
 
-export type Telemetry = StatusMessage | GpsTelemetry | DiagMessage | EventMessage | AckMessage;
+/**
+ * Reply to the config command (ESP32 firmware 2.0.0+): the saved cloud settings. The Wi-Fi
+ * password and the upload token are never sent; only whether they are set.
+ */
+export interface ConfigMessage extends MessageBase {
+  type: "config";
+  ssid: string;
+  url: string;
+  /** Cloud telemetry interval in seconds (5..3600). */
+  interval: number;
+  cloud: "on" | "off";
+  token_set: boolean;
+  pass_set: boolean;
+}
+
+export type Telemetry = StatusMessage | GpsTelemetry | DiagMessage | EventMessage | AckMessage | ConfigMessage;
 
 /**
  * Splits a stream of decoded text into complete lines.

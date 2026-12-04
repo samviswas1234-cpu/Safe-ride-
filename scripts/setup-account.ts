@@ -7,8 +7,8 @@
 //
 // Options:
 //   --email <address>      required
-//   --device-code <text>   register/use this device code (default: new "saferide-uno-<hex>")
-//   --device-name <text>   display name for a new device (default "SafeRide UNO")
+//   --device-code <text>   register/use this device code (default: new "saferide-esp32-<hex>")
+//   --device-name <text>   display name for a new device (default "SafeRide ESP32")
 //   --prod                 run the Convex CLI against the production deployment
 //   --direct-claim         skip the Clerk token path and claim with the internal admin:claimForOwner
 //
@@ -99,8 +99,8 @@ if (import.meta.main) {
   }
 
   // 3. Device + one-time pairing code -----------------------------------------
-  const deviceCode = args["device-code"] ?? `saferide-uno-${randomHex(4)}`;
-  const deviceId = await convexRun<string>("admin:createDevice", { deviceCode, displayName: args["device-name"] ?? "SafeRide UNO" }, prod);
+  const deviceCode = args["device-code"] ?? `saferide-esp32-${randomHex(4)}`;
+  const deviceId = await convexRun<string>("admin:createDevice", { deviceCode, displayName: args["device-name"] ?? "SafeRide ESP32" }, prod);
   const issued = await convexRun<{ code: string; device_id: string; expires_at: number }>(
     "admin:issueClaimCode", { deviceCode, ttlMinutes: 15 }, prod);
   console.log(`[3/4] Device ${deviceId} ready, one-time pairing code issued (expires in 15 min).`);

@@ -1,4 +1,4 @@
-// Checks a SafeRide UNO capture (from scripts/capture-serial.ps1) reading by reading,
+// Checks a SafeRide ESP32 capture (from scripts/capture-serial.ps1) reading by reading,
 // using the shared protocol parser (scripts/protocol) so the device is held to the exact contract.
 //
 //   deno run --sloppy-imports --allow-read --allow-net --allow-env --allow-run scripts/device-test.ts [capture.jsonl] [--readings 50] [--forward]
@@ -28,7 +28,10 @@ const bootIdx = rows.findIndex((r) => r.line.includes('"status":"boot"'));
 const isDiag = (r: Row) => r.line.includes('"type":"diag"');
 const isEvent = (r: Row) => r.line.includes('"type":"event"');
 const isAck = (r: Row) => r.line.includes('"type":"ack"');
-const isReading = (r: Row) => !isDiag(r) && !isEvent(r) && !isAck(r);
+const isConfig = (r: Row) => r.line.includes('"type":"config"');
+// Cloud uploader notices (ESP32 2.0.0+) are status lines but not readings.
+const isCloudStatus = (r: Row) => /"type":"status","status":"(wifi_|upload_|auth_|event_)/.test(r.line);
+const isReading = (r: Row) => !isDiag(r) && !isEvent(r) && !isAck(r) && !isConfig(r) && !isCloudStatus(r);
 const readings = rows.slice(bootIdx + 1).filter(isReading).slice(0, want);
 const diagRows = rows.filter(isDiag);
 const eventRows = rows.filter(isEvent);
@@ -49,10 +52,11 @@ readings.forEach((r, i) => {
       : m.type === "event" ? `event:${m.event}`
       : m.type === "ack" ? `ack:${m.cmd}`
       : m.type === "status" ? `status:${m.status}`
+      : m.type === "config" ? "config"
       : `${m.fix ? "gps:fix" : "gps:nofix"}${m.sim ? ":sim" : ""}`;
-    if (m.device !== "SafeRide-UNO") fail(`device=${m.device}`);
+    if (m.device !== "SafeRide-ESP32") fail(`device=${m.device}`);
     if (!m.fw || !FW.test(m.fw)) fail(`fw=${m.fw}`);
-    if (m.type === "diag" || m.type === "event" || m.type === "ack") {
+    if (m.type === "diag" || m.type === "event" || m.type === "ack" || m.type === "config") {
       fail(`${m.type} line counted as a reading`);
     } else if (m.type === "gps" && m.sim) {
       warn("SIMULATED reading (sim:true): not a real position, never forwarded");
@@ -66,7 +70,7 @@ readings.forEach((r, i) => {
       if ("lat" in raw || "lon" in raw) fail("no-fix line carries coordinates");
       if (m.satellites === null) warn("GPS sending no valid sentences yet");
       else warn(`no fix yet (${m.satellites} used, ${m.sats_view ?? "n/a"} in view)`);
-    } else if (m.status === "no_gps_data") fail("GPS module sent no data (check GPS TX->D2 and GPS power)");
+    } else if (m.status === "no_gps_data") fail("GPS module sent no data (check GPS TX->GPIO16 and GPS power)");
   }
   // Timing: GPS lines every 1000 ms; no_gps_data every 5000 ms. The first line after boot
   // is skipped (boot includes the 2 s OLED self-test).
@@ -193,7 +197,7 @@ if (diags.length === 0) {
   else { diagFail = true; console.log(`  OLED at end:  FAIL missing, ${i2cText(last.i2c_err)}${lost ? ` (lost ${lost}x, recovered ${recovered}x)` : ""}`); }
 
   console.log(`  GPS counters at end: chars=${last.gps_chars} checksum_ok=${last.gps_ok} checksum_bad=${last.gps_bad}`);
-  if (last.gps_chars === 0) { diagFail = true; console.log("  GPS: FAIL no bytes ever received: check GPS TX->D2, GPS power and common ground."); }
+  if (last.gps_chars === 0) { diagFail = true; console.log("  GPS: FAIL no bytes ever received: check GPS TX->GPIO16, GPS power and common ground."); }
   else if (last.gps_ok === 0 && last.gps_bad > 0) { diagFail = true; console.log("  GPS: FAIL bytes arrive but every sentence fails the checksum: wrong baud (needs 9600), noise, or loose wiring."); }
   else if (last.gps_ok === 0) console.log("  GPS: WARN bytes arrive but no complete sentence yet: wait a few seconds or check wiring.");
   else {
@@ -203,9 +207,9 @@ if (diags.length === 0) {
   const periodic = diags.filter((x) => x.d.event === "periodic" || x.d.event === "boot");
   if (periodic.length >= 2) {
     const a = periodic[periodic.length - 2].d, b = periodic[periodic.length - 1].d;
-    if (b.gps_chars === a.gps_chars) { diagFail = true; console.log("  GPS: FAIL byte counter did not grow between the last two diags: GPS sends nothing (check GPS TX->D2 and power)."); }
+    if (b.gps_chars === a.gps_chars) { diagFail = true; console.log("  GPS: FAIL byte counter did not grow between the last two diags: GPS sends nothing (check GPS TX->GPIO16 and power)."); }
   }
-  if (last.free_ram < 300) console.log(`  WARN  low free RAM (${last.free_ram} B).`);
+  if (last.free_ram < 20000) console.log(`  WARN  low free RAM (${last.free_ram} B).`);
 }
 
 Deno.exit(count("FAIL") > 0 || results.length < want || diagFail ? 1 : 0);
