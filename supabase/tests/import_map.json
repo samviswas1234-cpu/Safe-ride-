@@ -1,5 +1,0 @@
-{
-  "imports": {
-    "npm:@supabase/supabase-js@2.120.0": "./mock_supabase.ts"
-  }
-}
