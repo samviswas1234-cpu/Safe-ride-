@@ -70,8 +70,17 @@ The USB path remains. A laptop can read the serial stream with the Web
 Serial API and forward it to Convex through the dashboard. This is now a
 secondary path.
 
-Independent tracking with no Wi-Fi at all would require a cellular modem
-(see section 8).
+The planned mobile app (not built yet) will be the main path on the
+road. A rider signs in on their phone with the same account the device
+is paired to, and the app connects to that device. It then forwards
+telemetry and crash and cancel events to Convex over the phone's mobile
+data, through the same owner functions the dashboard uses
+(`telemetry.ingest`, `events.report`). Crash alerts go out the same way
+whichever path a crash arrives by, so the device does not need Wi-Fi of
+its own while the phone is with it.
+
+Without the phone and without Wi-Fi, tracking would require a cellular
+modem (see section 8).
 
 ------------------------------------------------------------------------
 
@@ -583,14 +592,17 @@ vehicle safety or emergency-response system.
     obstructed areas.
 -   Display the age of the latest fix so users can recognise stale data.
 -   Never treat a missing GPS fix as a confirmed stationary location.
--   Do not claim that the device can be tracked remotely when it has no
-    Wi-Fi connection. Uploads need a Wi-Fi network or phone hotspot.
+-   Do not claim that the device can be tracked remotely when nothing
+    connects it to the internet. Today that is a Wi-Fi network, a phone
+    hotspot or a laptop forwarding USB; once the mobile app exists, the
+    paired phone as well.
 -   Do not expose a public dashboard containing a rider's live location.
 -   Obtain consent before collecting or sharing anyone's location.
--   Crash alerts depend on the device having Wi-Fi when the crash happens,
-    and on email and Telegram delivery. They are a helper, not an emergency
-    service: contacts should still call the rider and, if needed, emergency
-    services.
+-   A crash alert goes out only if the crash event reaches Convex: over
+    the device's own Wi-Fi today, and through the paired phone once the
+    mobile app exists. Delivery then depends on email and Telegram, so it
+    is not guaranteed. Contacts are told to call the rider and, if they
+    cannot reach them, emergency services.
 -   Keep demonstration/sample coordinates visibly labelled as simulated.
     Simulated telemetry is not uploaded.
 -   Do not make emergency-response promises without a tested, supported

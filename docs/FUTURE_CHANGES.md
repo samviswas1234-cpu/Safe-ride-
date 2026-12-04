@@ -38,7 +38,11 @@ SMS reaches phones without Telegram or data, but Indian numbers need DLT sender 
 
 The backend functions exist (`alerts.contacts`, `addEmailContact`, `addTelegramContact`, `removeContact`, `sendTest`, `deliveries`). The frontend repo needs a screen for them.
 
-### 9. _More to come_
+### 9. Mobile app as the device's gateway
+
+The rider signs in on the phone app with the account the device is paired to, and the app connects to that device. It forwards telemetry and crash and cancel events to Convex over mobile data with the existing owner functions (`telemetry.ingest`, `events.report`), so crash alerts work away from Wi-Fi. Push notifications to the app can then be an alert channel too (item 7). Before it ships, the backend must treat the same crash arriving twice (from the device over Wi-Fi and from the phone) as one event, so contacts are alerted once and one cancel stops it. The firmware's crash `id` restarts at 0 on every boot, so match on device, id and time. Touches: a new app, firmware (the phone link), `convex/lib/report.ts`.
+
+### 10. _More to come_
 
 ---
 
