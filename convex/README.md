@@ -78,7 +78,7 @@ Base URL: the deployment's `.convex.site` address.
 | Endpoint | Body | Success |
 | --- | --- | --- |
 | `POST /device/telemetry` | one firmware `gps` line | `{success:true, received_at, fix, stored_history}` |
-| `POST /device/event` | one firmware `event` line | `{success:true, event_id}` |
+| `POST /device/event` | one firmware `event` line | `{success:true, event_id}`, plus `duplicate:true` for a repeat |
 
 Every request needs the headers `Authorization: Bearer <token>` and `Content-Type: application/json`. Bodies over 2 KB are refused. The response is JSON in the same `{success, error}` shape as the mutations:
 
@@ -148,7 +148,7 @@ Public functions need a signed-in Clerk user. Mutations never throw for expected
 | `devices.updateSettings` (mutation) | `deviceId`, `storeHistory?`, `historyRetentionDays?` | `{success:true}` | `Sign in first.`, `Device not found.`, `Retention must be a whole number of days from 1 to 90.` |
 | `telemetry.ingest` (mutation) | `deviceId`, `telemetry` (one firmware `gps` line), `capturedAt?` (ms) | `{success:true, received_at, fix, stored_history}` | `Sign in first.`, `Device not found.`, `This device is inactive.`, `Reading is too old to store.`, plus the validation errors below |
 | `telemetry.history` (query) | `deviceId`, `limit?` (1-200, default 50) | newest first: `{id, latitude, longitude, speed_kmph, satellites, hdop, fix_age_ms, recorded_at}` | none |
-| `events.report` (mutation) | `deviceId`, `event` (one firmware `event` line) | `{success:true, event_id}` | `Sign in first.`, `Device not found.`, `This device is inactive.`, `No matching crash to cancel.`, plus the validation errors below |
+| `events.report` (mutation) | `deviceId`, `event` (one firmware `event` line) | `{success:true, event_id}`, plus `duplicate:true` for a repeat | `Sign in first.`, `Device not found.`, `This device is inactive.`, `No matching crash to cancel.`, plus the validation errors below |
 | `alerts.contacts` (query) | `deviceId` | `{id, channel, name, email, status, link_expires_at, created_at}[]` | none |
 | `alerts.addEmailContact` (mutation) | `deviceId`, `email`, `name?` | `{success:true, contact_id}` | `Sign in first.`, `Device not found.`, `Enter a valid email address.`, `That email is already a contact for this device.`, `A device can have at most 5 emergency contacts.`, `Too many invitations today. Try again tomorrow.` |
 | `alerts.addTelegramContact` (mutation) | `deviceId`, `name?` | `{success:true, contact_id, link}` | as above, plus `Telegram alerts are not configured.` |
@@ -160,7 +160,8 @@ Public functions need a signed-in Clerk user. Mutations never throw for expected
 Notes:
 - Failed pairing attempts are counted per user: at most 5 per 15 minutes. After that, even the right code is refused. "Already linked or inactive" does not count as a failure and leaves the code usable.
 - Telemetry: only `type:"gps"` is accepted. Simulated readings (`sim:true`) are refused. A fix older than 2000 ms is stored as `fix:false` with no coordinates. A reading whose `capturedAt` is more than 5 s old is refused, so a queued reading replayed after a reconnect never looks current. Validation errors include `telemetry must be an object.`, `Only telemetry of type "gps" is accepted.`, `Simulated readings are not stored.`, `fix must be true or false.`, `Invalid lat.` and `Invalid lon.`.
-- Events: a crash is stored as `detected`, or as `test` when its source is `simulated`. `crash_cancelled` cancels the newest open crash with the same device event id. Validation errors include `event must be an object.`, `Only events of type "event" are accepted.`, `id must be an integer from 0 to 65535.` and `Invalid source.`.
+- Events: a crash is stored as `detected`, or as `test` when its source is `simulated`. `crash_cancelled` cancels the newest crash with the same device event id.
+- Repeats: the same crash can arrive from the device over Wi-Fi and from the owner's phone or laptop forwarding the same line. A crash with the same device, `id`, source and readings (speeds, `peak_g`, position) within 10 minutes of the first returns the first event with `duplicate:true` and schedules no second alert. A repeated cancel within 10 minutes of the first does the same, and sends no second all-clear. The `id` restarts at 0 on every boot, so a new crash that reuses an id but has different readings is still recorded. Validation errors include `event must be an object.`, `Only events of type "event" are accepted.`, `id must be an integer from 0 to 65535.` and `Invalid source.`.
 - The latest state is kept in `deviceStatus`, one row per device, overwritten on every line. Its `received_at` is the last contact time.
 
 ## History and retention

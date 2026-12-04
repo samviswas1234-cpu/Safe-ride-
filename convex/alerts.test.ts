@@ -283,6 +283,20 @@ describe("crash alerts", () => {
     expect(telegrams()[1].body.text).toContain("was cancelled by the rider");
   });
 
+  test("one crash reported by two paths alerts once, and one all-clear follows its cancel", async () => {
+    await seedActive("telegram");
+    await report(CRASH); // the device over Wi-Fi
+    await report(CRASH); // the phone forwarding the same line
+    expect(await t.run((ctx) => ctx.db.system.query("_scheduled_functions").collect())).toHaveLength(1);
+    await runScheduled();
+    expect(telegrams()).toHaveLength(1);
+    await report(CANCEL);
+    await report(CANCEL);
+    await runScheduled();
+    expect(telegrams()).toHaveLength(2);
+    expect(telegrams()[1].body.text).toContain("was cancelled by the rider");
+  });
+
   test("simulated crashes and devices without contacts schedule nothing", async () => {
     await report({ ...CRASH, source: "simulated" });
     await seedActive("email");

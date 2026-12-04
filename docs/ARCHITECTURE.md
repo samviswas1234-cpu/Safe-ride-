@@ -77,7 +77,9 @@ telemetry and crash and cancel events to Convex over the phone's mobile
 data, through the same owner functions the dashboard uses
 (`telemetry.ingest`, `events.report`). Crash alerts go out the same way
 whichever path a crash arrives by, so the device does not need Wi-Fi of
-its own while the phone is with it.
+its own while the phone is with it. When both paths deliver the same
+crash or cancel, Convex counts it once (same device, id and readings
+within 10 minutes), so contacts get one alert and one all-clear.
 
 Without the phone and without Wi-Fi, tracking would require a cellular
 modem (see section 8).
