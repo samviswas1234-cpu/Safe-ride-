@@ -104,6 +104,20 @@ describe("POST /device/event", () => {
     expect((await events())[0].eventStatus).toBe("cancelled");
   });
 
+  test("the same crash and cancel from the device and the owner's phone count once", async () => {
+    const token = await issue();
+    const viaPhone = (event: unknown) => alice().mutation(api.events.report, { deviceId: D1, event });
+    expect((await post("/device/event", token, CRASH)).status).toBe(200);
+    expect(await viaPhone(CRASH)).toMatchObject({ success: true, duplicate: true });
+    expect(await viaPhone(CANCEL)).toMatchObject({ success: true });
+    const again = await post("/device/event", token, CANCEL); // 200, so the device stops retrying
+    expect(again.status).toBe(200);
+    expect(again.body).toMatchObject({ success: true, duplicate: true });
+    const rows = await events();
+    expect(rows).toHaveLength(1);
+    expect(rows[0].eventStatus).toBe("cancelled");
+  });
+
   test("a cancel with no open crash is a 400", async () => {
     const r = await post("/device/event", await issue(), CANCEL);
     expect(r.status).toBe(400);

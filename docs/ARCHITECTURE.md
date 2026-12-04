@@ -70,8 +70,19 @@ The USB path remains. A laptop can read the serial stream with the Web
 Serial API and forward it to Convex through the dashboard. This is now a
 secondary path.
 
-Independent tracking with no Wi-Fi at all would require a cellular modem
-(see section 8).
+The planned mobile app (not built yet) will be the main path on the
+road. A rider signs in on their phone with the same account the device
+is paired to, and the app connects to that device. It then forwards
+telemetry and crash and cancel events to Convex over the phone's mobile
+data, through the same owner functions the dashboard uses
+(`telemetry.ingest`, `events.report`). Crash alerts go out the same way
+whichever path a crash arrives by, so the device does not need Wi-Fi of
+its own while the phone is with it. When both paths deliver the same
+crash or cancel, Convex counts it once (same device, id and readings
+within 10 minutes), so contacts get one alert and one all-clear.
+
+Without the phone and without Wi-Fi, tracking would require a cellular
+modem (see section 8).
 
 ------------------------------------------------------------------------
 
@@ -302,8 +313,8 @@ The coordinates above are illustrative only, not a live location.
 
   `cloud on|off`                      Enable or disable cloud upload
 
-  `interval <5..3600>`                Telemetry upload interval in
-                                      seconds (default 5)
+  `interval <10..3600>`               Telemetry upload interval in
+                                      seconds (default 30)
 
   `config`                            Show settings; never shows the
                                       password or the token
@@ -337,8 +348,9 @@ are the shared contract with the frontend.
 Unchanged from the UNO version. A crash is flagged when GPS speed drops
 from at least 25 km/h to 5 km/h or less within 2.5 seconds. If an
 MPU-6050 is present, its peak acceleration (g) is reported with the
-event. The device then opens a 30-second alert/cancel window in which
-the rider can cancel. Crash and cancel events go to USB serial and, when
+event. The device then opens a 10-second alert/cancel window in which
+the rider can cancel. No new crash is reported for 30 seconds after one
+(cooldown), so one fall does not produce several events. Crash and cancel events go to USB serial and, when
 cloud upload is on, to the backend.
 
 ### 3.5 Cloud uploader
@@ -347,8 +359,8 @@ Networking runs in a FreeRTOS task pinned to core 0, so GPS parsing and
 crash detection on core 1 never wait on Wi-Fi or TLS.
 
 **Telemetry: a mailbox, never a queue.** The main loop overwrites a
-single "latest telemetry" slot. Every `interval` seconds (default 5,
-range 5 to 3600) the network task posts whatever is in the slot to
+single "latest telemetry" slot. Every `interval` seconds (default 30,
+range 10 to 3600) the network task posts whatever is in the slot to
 `POST /device/telemetry`. Telemetry is never queued and never retried:
 the server stamps arrival time, so replaying an old reading would
 present stale data as current. A failed post is counted in
@@ -409,7 +421,7 @@ automatically after a drop. `diag` reports `wifi` and `rssi`.
 
   USB telemetry interval              Approximately once per second
 
-  Cloud upload interval               5 s default, 5 to 3600 s
+  Cloud upload interval               30 s default, 10 to 3600 s
 
   Cloud upload                        Off until configured; `cloud on|off`
 
@@ -528,10 +540,11 @@ Everything else is opt-in and unchanged:
 -   **Access.** Every query and mutation checks that the caller owns the
     device. Nothing is public.
 
-**Free plan usage.** At the 5-second default, one device makes about
-17,280 calls a day, roughly 520,000 a month, against Convex's free
-allowance of 1,000,000 a month. Raise `interval` to stay within budget
-with more devices.
+**Free plan usage.** At the 30-second default, one device makes about
+2,880 uploads a day, roughly 86,000 a month (at most about 175,000
+function calls counting each upload's action and mutation), against
+Convex's free allowance of 1,000,000 a month. The 10-second minimum
+triples that.
 
 See `convex/README.md` for setup and function contracts.
 
@@ -539,6 +552,34 @@ See `convex/README.md` for setup and function contracts.
 Convex typecheck and tests, then Deno protocol and migration tests.
 `.github/workflows/deploy.yml` runs on pushes to `main` and executes
 `npx convex deploy` using the `CONVEX_DEPLOY_KEY` secret.
+
+### 5.2 Crash alerts
+
+When a real crash (source `gps_decel` or `impact`) is stored, Convex
+schedules an alert for 15 s later: the rider's 10 s cancel window on the
+device plus 5 s for the cancel to arrive over Wi-Fi:
+
+```
+crash event stored -> wait 15 s -> still not cancelled?
+    yes -> email (Resend, from saferide.grk2012.me) + Telegram bot message
+           to every active emergency contact: time, Google Maps link, speeds, impact
+    no  -> nothing is sent
+cancel arrives after the alert went out -> "alert cancelled" follow-up
+```
+
+-   **Contacts.** Up to 5 per device, added by the owner. They opt in
+    first: by confirming an email link, or by opening the bot's
+    `t.me/...?start=<code>` link. Codes are single use and expire after
+    48 hours.
+-   **Location.** The crash report's position, or the last known
+    position when the crash had no fix and that position is under
+    30 minutes old.
+-   **Tests.** Simulated crashes never alert anyone. `alerts.sendTest`
+    sends a clearly marked test message, at most once a minute.
+-   **Logs.** Every message attempt is recorded in `alertDeliveries`,
+    with the error if it failed, and kept for 90 days.
+
+See `convex/README.md`, "Crash alerts", for the setup steps.
 
 ------------------------------------------------------------------------
 
@@ -553,10 +594,17 @@ vehicle safety or emergency-response system.
     obstructed areas.
 -   Display the age of the latest fix so users can recognise stale data.
 -   Never treat a missing GPS fix as a confirmed stationary location.
--   Do not claim that the device can be tracked remotely when it has no
-    Wi-Fi connection. Uploads need a Wi-Fi network or phone hotspot.
+-   Do not claim that the device can be tracked remotely when nothing
+    connects it to the internet. Today that is a Wi-Fi network, a phone
+    hotspot or a laptop forwarding USB; once the mobile app exists, the
+    paired phone as well.
 -   Do not expose a public dashboard containing a rider's live location.
 -   Obtain consent before collecting or sharing anyone's location.
+-   A crash alert goes out only if the crash event reaches Convex: over
+    the device's own Wi-Fi today, and through the paired phone once the
+    mobile app exists. Delivery then depends on email and Telegram, so it
+    is not guaranteed. Contacts are told to call the rider and, if they
+    cannot reach them, emergency services.
 -   Keep demonstration/sample coordinates visibly labelled as simulated.
     Simulated telemetry is not uploaded.
 -   Do not make emergency-response promises without a tested, supported
@@ -608,7 +656,7 @@ The full checklist is in `docs/TEST_PLAN.md`. In outline:
 -   Provision Wi-Fi and a token with `scripts/provision-esp32.ps1`.
 -   Confirm `config` shows no password or token.
 -   Confirm an upload before pairing is refused (`last_http` 403).
--   After pairing, confirm the device status updates about every 5 s.
+-   After pairing, confirm the device status updates about every 30 s.
 -   Confirm a crash and its cancel appear in order in `emergencyEvents`.
 -   Drop and restore Wi-Fi and confirm recovery.
 -   Revoke the token and confirm 401 and `auth_failed`.

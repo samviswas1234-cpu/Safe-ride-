@@ -5,9 +5,9 @@
 #include <Arduino.h>
 
 #define CLOUD_MSG_MAX          480    // longest line handed over (device lines are < 480 bytes)
-#define CLOUD_INTERVAL_MIN     5
+#define CLOUD_INTERVAL_MIN     10
 #define CLOUD_INTERVAL_MAX     3600
-#define CLOUD_INTERVAL_DEFAULT 5
+#define CLOUD_INTERVAL_DEFAULT 30
 #define CLOUD_SSID_MAX         32
 #define CLOUD_PASS_MAX         63
 #define CLOUD_URL_MAX          95
@@ -46,7 +46,7 @@ const char *cloudSetPass(const char *pass);     // "" = open network
 const char *cloudSetToken(const char *token);   // 64 lowercase hex characters
 const char *cloudSetUrl(const char *url);       // https://..., trailing slash removed
 const char *cloudSetEnabled(bool on);           // on requires ssid + token + url
-const char *cloudSetInterval(long seconds);     // 5..3600
+const char *cloudSetInterval(long seconds);     // 10..3600
 void cloudForget();                             // erase everything, disconnect
 
 void cloudGetInfo(CloudInfo &out);

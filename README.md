@@ -8,7 +8,9 @@ This repository holds the **ESP32 firmware**, the **Convex backend** (Clerk for 
 
 ## What it does
 
-An ESP32 reads a NEO-6M GPS module and an optional MPU-6050. It detects crashes from sudden deceleration and prints one JSON line per reading over USB. When Wi-Fi and cloud upload are configured, it also posts its latest reading every 5 s, and every crash event, straight to Convex over HTTPS.
+An ESP32 reads a NEO-6M GPS module and an optional MPU-6050. It detects crashes from sudden deceleration and prints one JSON line per reading over USB. When Wi-Fi and cloud upload are configured, it also posts its latest reading every 30 s (configurable, 10 s minimum), and every crash event, straight to Convex over HTTPS.
+
+If the rider does not cancel a crash within 10 s, Convex alerts the device's emergency contacts by email and Telegram, with a map link to the crash location. Contacts must opt in first.
 
 ## Data path
 

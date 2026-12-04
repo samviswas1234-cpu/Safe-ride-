@@ -9,11 +9,14 @@
  */
 
 import type * as admin from "../admin.js";
+import type * as alerts from "../alerts.js";
+import type * as alertsSend from "../alertsSend.js";
 import type * as crons from "../crons.js";
 import type * as deviceApi from "../deviceApi.js";
 import type * as devices from "../devices.js";
 import type * as events from "../events.js";
 import type * as http from "../http.js";
+import type * as lib_alerts from "../lib/alerts.js";
 import type * as lib_claim from "../lib/claim.js";
 import type * as lib_device from "../lib/device.js";
 import type * as lib_deviceToken from "../lib/deviceToken.js";
@@ -34,11 +37,14 @@ import type {
 
 declare const fullApi: ApiFromModules<{
   admin: typeof admin;
+  alerts: typeof alerts;
+  alertsSend: typeof alertsSend;
   crons: typeof crons;
   deviceApi: typeof deviceApi;
   devices: typeof devices;
   events: typeof events;
   http: typeof http;
+  "lib/alerts": typeof lib_alerts;
   "lib/claim": typeof lib_claim;
   "lib/device": typeof lib_device;
   "lib/deviceToken": typeof lib_deviceToken;

@@ -364,7 +364,7 @@ const char *cloudSetEnabled(bool on) {
 }
 
 const char *cloudSetInterval(long seconds) {
-  if (seconds < CLOUD_INTERVAL_MIN || seconds > CLOUD_INTERVAL_MAX) return "interval must be 5..3600";
+  if (seconds < CLOUD_INTERVAL_MIN || seconds > CLOUD_INTERVAL_MAX) return "interval must be 10..3600";
   prefs.begin("saferide", false);
   prefs.putUShort("ivl", (uint16_t)seconds);
   prefs.end();

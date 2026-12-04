@@ -142,7 +142,7 @@ export interface ConfigMessage extends MessageBase {
   type: "config";
   ssid: string;
   url: string;
-  /** Cloud telemetry interval in seconds (5..3600). */
+  /** Cloud telemetry interval in seconds (10..3600, default 30). */
   interval: number;
   cloud: "on" | "off";
   token_set: boolean;

@@ -10,7 +10,7 @@ Every device line is printed with a timestamp, colour coded:
   (with a short summary), everything else gray. Type device commands (crash(), sim(40),
   help(), config, interval 10 ...) at the prompt; they are sent terminated by "\n".
   Cloud commands: ssid <name>, pass <password>, token <64 hex>, url <https://...convex.site>,
-  cloud on|off, interval <5..3600>, config, forget. Do not use :log while typing passwords
+  cloud on|off, interval <10..3600>, config, forget. Do not use :log while typing passwords
   or tokens (it records device output only, but prefer scripts/provision-esp32.ps1 for secrets).
 Local commands: :quit  :help  :log <file>  (append raw device lines to a file)
 
@@ -155,7 +155,7 @@ function Send-Cmd([string]$cmd) {
 
 function Show-Help {
   Write-Host 'Device commands: help() status() diag() crash() cancel() sim(speed) sim(lat,lon,speed) sim(off) selftest()' -ForegroundColor Gray
-  Write-Host 'Cloud commands:  config  forget  ssid <name>  pass <pw>  token <hex>  url <https://...>  cloud on|off  interval <5-3600>' -ForegroundColor Gray
+  Write-Host 'Cloud commands:  config  forget  ssid <name>  pass <pw>  token <hex>  url <https://...>  cloud on|off  interval <10-3600>' -ForegroundColor Gray
   Write-Host 'Local commands:  :quit  :help  :log <file>' -ForegroundColor Gray
 }
 

@@ -2,6 +2,7 @@ import { convexTest } from "convex-test";
 import { beforeEach, describe, expect, test } from "vitest";
 import { api } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
+import { DUPLICATE_WINDOW_MS } from "./lib/report";
 import schema from "./schema";
 import { CANCEL, CRASH, deletedDeviceId, HEAD, seedDevice, type T, type TI, wire } from "./testHelpers";
 
@@ -148,15 +149,56 @@ describe("events.report", () => {
     expect((await events())[0].eventStatus).toBe("detected");
   });
 
-  test("cancel hits only the most recent open row when an id is reused", async () => {
+  test("cancel hits only the newest crash when an id is reused", async () => {
     await send(CRASH); // older, id 3
-    await send(CRASH); // newer, id 3 (device rebooted and reused the id)
+    await send({ ...CRASH, speed_before: 40 }); // newer, id 3 (device rebooted and reused the id)
     expect((await send(CANCEL)).success).toBe(true);
     expect((await events())[0].eventStatus).toBe("detected");
     expect((await events())[1].eventStatus).toBe("cancelled");
-    expect((await send(CANCEL)).success).toBe(true); // second cancel closes the older one
-    expect((await events())[0].eventStatus).toBe("cancelled");
+    // The same cancel again (from a second path) is a no-op: it never reaches the older crash.
+    expect(await send(CANCEL)).toMatchObject({ success: true, duplicate: true });
+    expect((await events())[0].eventStatus).toBe("detected");
+    // Long after the cancel, a stray cancel is refused again.
+    await t.run(async (ctx) => {
+      const [, newer] = await ctx.db.query("emergencyEvents").collect();
+      await ctx.db.patch(newer._id, { cancelledAt: Date.now() - DUPLICATE_WINDOW_MS - 1 });
+    });
     expect((await send(CANCEL) as { error: string }).error).toBe("No matching crash to cancel.");
+  });
+
+  test("the same crash from two paths (device and phone) is stored once", async () => {
+    const a = await send(CRASH) as { event_id: string };
+    const b = await send(CRASH);
+    expect(b).toEqual({ success: true, event_id: a.event_id, duplicate: true });
+    expect(await events()).toHaveLength(1);
+  });
+
+  test("same id with different readings is a new crash (the id restarts after a reboot)", async () => {
+    await send(CRASH);
+    for (const change of [{ speed_before: 40 }, { speed_after: 0 }, { peak_g: 4.2 }, { lat: 8.7 }, { source: "impact" }]) {
+      expect(await send({ ...CRASH, ...change })).not.toHaveProperty("duplicate");
+    }
+    expect(await events()).toHaveLength(6);
+  });
+
+  test("a repeat more than 10 minutes later is a new crash", async () => {
+    await send(CRASH);
+    await t.run(async (ctx) => {
+      const [row] = await ctx.db.query("emergencyEvents").collect();
+      await ctx.db.patch(row._id, { createdAt: Date.now() - DUPLICATE_WINDOW_MS - 1 });
+    });
+    expect(await send(CRASH)).not.toHaveProperty("duplicate");
+    expect(await events()).toHaveLength(2);
+  });
+
+  test("the same cancel twice is applied once; a late repeat of the crash stays cancelled", async () => {
+    await send(CRASH);
+    const first = await send(CANCEL) as { event_id: string };
+    expect(await send(CANCEL)).toEqual({ success: true, event_id: first.event_id, duplicate: true });
+    expect(await send(CRASH)).toMatchObject({ success: true, event_id: first.event_id, duplicate: true });
+    const rows = await events();
+    expect(rows).toHaveLength(1);
+    expect(rows[0].eventStatus).toBe("cancelled");
   });
 
   test("cancel cannot touch another device's or another owner's crash", async () => {
