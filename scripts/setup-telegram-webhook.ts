@@ -3,16 +3,17 @@
 //
 //   $env:TELEGRAM_BOT_TOKEN = "<token from @BotFather>"        # this shell only; never commit it
 //   $env:TELEGRAM_WEBHOOK_SECRET = "<same value as on Convex>"
-//   deno run --allow-net --allow-env --allow-read scripts/setup-telegram-webhook.ts --site https://<name>.convex.site
+//   node scripts/setup-telegram-webhook.ts --site https://<name>.convex.site
 //
 // --site defaults to CONVEX_SITE_URL in .env.local. The token and secret are read from the
 // environment and never printed.
-import { parseArgs } from "jsr:@std/cli@1/parse-args";
+import { readFileSync } from "node:fs";
+import { parseArgs } from "node:util";
 import { die } from "./convex-cli.ts";
 
-const args = parseArgs(Deno.args, { string: ["site"] });
-const token = Deno.env.get("TELEGRAM_BOT_TOKEN");
-const secret = Deno.env.get("TELEGRAM_WEBHOOK_SECRET");
+const { values: args } = parseArgs({ args: process.argv.slice(2), options: { site: { type: "string" } }, allowPositionals: true, strict: true });
+const token = process.env.TELEGRAM_BOT_TOKEN;
+const secret = process.env.TELEGRAM_WEBHOOK_SECRET;
 if (!token) die("Set TELEGRAM_BOT_TOKEN in this shell.");
 if (!secret || !/^[A-Za-z0-9_-]{16,256}$/.test(secret)) {
   die("Set TELEGRAM_WEBHOOK_SECRET: 16-256 characters of A-Z, a-z, 0-9, _ or - (Telegram's rule).");
@@ -21,7 +22,7 @@ if (!secret || !/^[A-Za-z0-9_-]{16,256}$/.test(secret)) {
 let site = args.site;
 if (!site) {
   try {
-    const env = Deno.readTextFileSync(new URL("../.env.local", import.meta.url));
+    const env = readFileSync(new URL("../.env.local", import.meta.url), "utf8");
     site = env.match(/^\s*CONVEX_SITE_URL\s*=\s*["']?([^"'\s#]+)/m)?.[1];
   } catch { /* no .env.local */ }
 }

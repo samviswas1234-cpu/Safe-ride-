@@ -66,11 +66,11 @@ if ($wifiPass.Length -gt 63) { Write-Error 'The Wi-Fi password is longer than 63
 
 # ---- fresh upload token -----------------------------------------------------
 Write-Host "Issuing a new upload token for $DeviceCode ($(if ($Prod) { 'production' } else { 'dev' }) deployment)..." -ForegroundColor Gray
-$denoArgs = @('run', '--allow-run', '--allow-read', '--allow-env', (Join-Path $PSScriptRoot 'issue-device-token.ts'), '--device-code', $DeviceCode)
-if ($Prod) { $denoArgs += '--prod' }
+$nodeArgs = @((Join-Path $PSScriptRoot 'issue-device-token.ts'), '--device-code', $DeviceCode)
+if ($Prod) { $nodeArgs += '--prod' }
 $errFile = New-TemporaryFile
 try {
-  $tokenOut = & deno @denoArgs 2>$errFile
+  $tokenOut = & node @nodeArgs 2>$errFile
   $code = $LASTEXITCODE
   if ($code -ne 0) {
     Write-Host (Get-Content -Raw $errFile) -ForegroundColor Red

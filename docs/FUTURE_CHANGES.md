@@ -57,6 +57,10 @@ The rider signs in on the phone app with the account the device is paired to, an
 
 ## Done
 
+### Scripts and tests moved from Deno to Node 24
+
+The dev scripts and their tests used Deno, and nothing in this repo was ever deployed on Deno. They now run on Node 24 with native TypeScript (`node scripts/<name>.ts`), and the protocol and migration tests are part of the vitest suite. CI no longer installs Deno, so the repo has one toolchain ahead of Deno's sunset.
+
 ### Crash alerts by email and Telegram
 
 A crash that the rider does not cancel within 10 s alerts the device's emergency contacts. Email goes through Resend from `saferide.grk2012.me`, and Telegram through a bot. Each message has a map link. Contacts opt in, can unsubscribe, and get an "all clear" if the crash is cancelled late. The ESP32's cloud telemetry interval is now 30 s by default, with a 10 s minimum.

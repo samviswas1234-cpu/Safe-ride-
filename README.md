@@ -37,6 +37,8 @@ The signed-in dashboard reads the same data through live Convex queries. The bro
 
 ### Backend
 
+Needs Node 24 or newer. The scripts in `scripts/` run directly with `node scripts/<name>.ts`.
+
 ```bash
 npm install
 npx convex dev          # first run: log in and create the project
@@ -60,14 +62,15 @@ The device's owner must also pair it with a claim code. Until then, uploads are 
 
 ```bash
 npm test && npm run typecheck
-deno test scripts/protocol scripts/migrate
 ```
+
+`npm test` runs the Convex tests and the protocol and migration tests together. `npm run typecheck` covers `convex/` and `scripts/`.
 
 [`docs/TEST_PLAN.md`](docs/TEST_PLAN.md) covers the hardware, firmware and backend checks.
 
 ## CI and deploy
 
-- `.github/workflows/test.yml`, on every pull request: Convex typecheck and tests, then the Deno protocol and migration tests.
+- `.github/workflows/test.yml`, on every pull request: typecheck and `npm test` (Convex, protocol and migration tests) on Node 24.
 - `.github/workflows/deploy.yml`, on every push to `main`: runs `npx convex deploy` with the `CONVEX_DEPLOY_KEY` secret.
 
 ## Documentation

@@ -1,7 +1,7 @@
 // Checks a SafeRide ESP32 capture (from scripts/capture-serial.ps1) reading by reading,
 // using the shared protocol parser (scripts/protocol) so the device is held to the exact contract.
 //
-//   deno run --sloppy-imports --allow-read --allow-net --allow-env --allow-run scripts/device-test.ts [capture.jsonl] [--readings 50] [--forward]
+//   node scripts/device-test.ts [capture.jsonl] [--readings 50] [--forward]
 //
 // --forward also sends every real GPS reading through telemetry:ingest as the account saved by
 // scripts/setup-account.ts (needs CLERK_SECRET_KEY for the token path; otherwise, or with
@@ -9,15 +9,17 @@
 // then reads devices:status.
 // Simulated readings (sim:true) are flagged and never forwarded. diag, event (crash) and ack
 // lines are not readings: they are listed in their own sections and never counted.
-import { parseArgs } from "jsr:@std/cli@1/parse-args";
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { parseArgs } from "node:util";
 import { parseTelemetryLine } from "./protocol/telemetryValidation.ts";
 
-const args = parseArgs(Deno.args, { string: ["readings"], boolean: ["forward", "direct", "prod"] });
-const file = String(args._[0] ?? new URL("../.saferide/capture.jsonl", import.meta.url).pathname.replace(/^\/(\w:)/, "$1"));
-const want = Number(args.readings ?? 50);
+const { values, positionals } = parseArgs({ args: process.argv.slice(2), options: { readings: { type: "string" }, forward: { type: "boolean" }, direct: { type: "boolean" }, prod: { type: "boolean" } }, allowPositionals: true, strict: true });
+const file = String(positionals[0] ?? fileURLToPath(new URL("../.saferide/capture.jsonl", import.meta.url)));
+const want = Number(values.readings ?? 50);
 
 type Row = { t_ms: number; line: string };
-const rows: Row[] = Deno.readTextFileSync(file).replace(/^﻿/, "").trim().split(/\r?\n/).filter(Boolean).map((l) => JSON.parse(l));
+const rows: Row[] = readFileSync(file, "utf8").replace(/^﻿/, "").trim().split(/\r?\n/).filter(Boolean).map((l) => JSON.parse(l));
 
 type Result = { n: number; t_ms: number; kind: string; verdict: "PASS" | "WARN" | "FAIL"; notes: string[] };
 const results: Result[] = [];
@@ -92,19 +94,18 @@ const count = (v: string) => results.filter((r) => r.verdict === v).length;
 console.log(`\nReadings: ${results.length}/${want}  PASS ${count("PASS")}  WARN ${count("WARN")}  FAIL ${count("FAIL")}`);
 if (results.length < want) console.log(`FAIL: only ${results.length} readings captured (wanted ${want}).`);
 
-if (args.forward) {
+if (values.forward) {
   const { anyApi, convexRun, resolveConvexUrl, userClient } = await import("./convex-cli.ts");
-  const acct = JSON.parse(Deno.readTextFileSync(new URL("../.saferide/account.json", import.meta.url)));
+  const acct = JSON.parse(readFileSync(new URL("../.saferide/account.json", import.meta.url), "utf8"));
   if (!acct.device_id) throw new Error("No device_id in .saferide/account.json; run scripts/setup-account.ts first.");
   const convexUrl: string | undefined = acct.convex_url ?? resolveConvexUrl();
   if (!convexUrl) throw new Error("No convex_url in .saferide/account.json; run scripts/setup-account.ts first.");
-  const secret = Deno.env.get("CLERK_SECRET_KEY");
-  const prod = Deno.args.includes("--prod");
+  const secret = process.env.CLERK_SECRET_KEY;
+  const prod = values.prod === true;
   // Preferred: act as the Clerk user through the real public functions. Fallback: the internal
   // ingestForOwner via the Convex CLI (same logic, needs no token).
-  // deno-lint-ignore no-explicit-any
   let client: any = null;
-  if (secret && !Deno.args.includes("--direct")) {
+  if (secret && !values.direct) {
     try { client = await userClient(convexUrl, secret, acct.user_id); } catch (e) {
       console.log(`Token path failed (${(e as Error).message.slice(0, 160)}); using admin:ingestForOwner via the Convex CLI.`);
     }
@@ -212,4 +213,4 @@ if (diags.length === 0) {
   if (last.free_ram < 20000) console.log(`  WARN  low free RAM (${last.free_ram} B).`);
 }
 
-Deno.exit(count("FAIL") > 0 || results.length < want || diagFail ? 1 : 0);
+process.exit(count("FAIL") > 0 || results.length < want || diagFail ? 1 : 0);

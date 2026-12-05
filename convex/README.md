@@ -121,7 +121,7 @@ An owner can send at most 10 invitations a day. `alerts.sendTest` sends a clearl
 4. Point the bot at the deployment. The token and secret go in the shell environment, not on the command line:
    ```
    $env:TELEGRAM_BOT_TOKEN = "..."; $env:TELEGRAM_WEBHOOK_SECRET = "..."
-   deno run --allow-net --allow-env --allow-read scripts/setup-telegram-webhook.ts --site https://<name>.convex.site
+   node scripts/setup-telegram-webhook.ts --site https://<name>.convex.site
    ```
 5. Add yourself as a contact and run `alerts.sendTest`.
 
