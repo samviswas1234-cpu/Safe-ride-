@@ -18,7 +18,9 @@ export const TEST_COOLDOWN_MS = 60_000;
 export const MAX_NAME_LENGTH = 60;
 export const DEFAULT_EMAIL_FROM = "SafeRide Alerts <alerts@saferide.grk2012.me>";
 
-export type AlertKind = "crash" | "cancelled" | "test";
+export type AlertKind = "crash" | "cancelled" | "test" | "sos";
+/** Two SOS presses this close together count as one. */
+export const SOS_DEDUPE_MS = 60_000;
 
 /** Trimmed, lower-cased email, or null if it does not look like one address. */
 export function normalizeEmail(raw: unknown): string | null {
@@ -94,14 +96,18 @@ export function alertMessage(a: AlertInfo): { subject: string; lines: string[] }
       ],
     };
   }
-  const lines = [
-    `SafeRide detected a possible crash on "${a.deviceName}" at ${when}.`,
-    `The rider did not cancel the alert within ${CANCEL_WINDOW_S} seconds.`,
-  ];
+  const sos = a.kind === "sos";
+  const lines = sos
+    ? [`The rider of "${a.deviceName}" pressed SOS in the SafeRide app at ${when} and needs help.`]
+    : [
+      `SafeRide detected a possible crash on "${a.deviceName}" at ${when}.`,
+      `The rider did not cancel the alert within ${CANCEL_WINDOW_S} seconds.`,
+    ];
   if (a.latitude !== null && a.longitude !== null) {
+    const what = sos ? "SOS" : "crash";
     const where = a.positionSource === "event"
-      ? "from the crash report"
-      : `last known position, ${Math.max(1, Math.round((a.positionAgeMs ?? 0) / 60_000))} min before the crash`;
+      ? `from the ${sos ? "rider's phone" : "crash report"}`
+      : `last known position, ${Math.max(1, Math.round((a.positionAgeMs ?? 0) / 60_000))} min before the ${what}`;
     lines.push(`Location (${where}): ${mapsLink(a.latitude, a.longitude)}`);
   } else {
     lines.push("Location: unknown (no GPS fix).");
@@ -113,7 +119,7 @@ export function alertMessage(a: AlertInfo): { subject: string; lines: string[] }
   if (a.peakG !== null) facts.push(`impact ${a.peakG.toFixed(1)} g`);
   if (facts.length) lines.push(`Detected: ${facts.join(", ")}.`);
   lines.push("Call the rider now. If you cannot reach them, call local emergency services and share the location.");
-  return { subject: `SafeRide CRASH ALERT: ${a.deviceName}`, lines };
+  return { subject: sos ? `SafeRide SOS: ${a.deviceName}` : `SafeRide CRASH ALERT: ${a.deviceName}`, lines };
 }
 
 /** Minimal HTML version of the message, with links and an unsubscribe footer. */

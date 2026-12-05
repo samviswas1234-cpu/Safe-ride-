@@ -20,7 +20,7 @@ import { getOwnerId } from "./lib/owner";
 
 const DAY_MS = 864e5;
 const channelV = v.union(v.literal("email"), v.literal("telegram"));
-const kindV = v.union(v.literal("crash"), v.literal("cancelled"), v.literal("test"));
+const kindV = v.union(v.literal("crash"), v.literal("cancelled"), v.literal("test"), v.literal("sos"));
 
 // ------------------------------------------------------------------ owner API ---
 
@@ -227,7 +227,7 @@ export const alertPayload = internalQuery({
     let longitude = event?.longitude ?? null;
     let positionSource: AlertInfo["positionSource"] = latitude !== null && longitude !== null ? "event" : null;
     let positionAgeMs: number | null = null;
-    if (args.kind === "crash" && positionSource === null) {
+    if ((args.kind === "crash" || args.kind === "sos") && positionSource === null) {
       // No fix in the crash report: fall back to the last known position, if it is recent.
       const s = await ctx.db.query("deviceStatus").withIndex("by_device", (q) => q.eq("deviceId", device._id)).unique();
       if (s && s.latitude !== undefined && s.longitude !== undefined && event!.createdAt - s.receivedAt < 30 * 60_000) {

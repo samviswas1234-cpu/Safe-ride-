@@ -14,7 +14,8 @@ export const eventStatus = v.union(
   v.literal("cancelled"),
   v.literal("detected"),
 );
-export const eventSource = v.union(v.literal("gps_decel"), v.literal("impact"), v.literal("simulated"));
+// "app": raised by the owner in the phone app (SOS), not detected by the device.
+export const eventSource = v.union(v.literal("gps_decel"), v.literal("impact"), v.literal("simulated"), v.literal("app"));
 
 export default defineSchema({
   devices: defineTable({
@@ -131,7 +132,7 @@ export default defineSchema({
     eventId: v.optional(v.id("emergencyEvents")),
     contactId: v.id("alertContacts"),
     channel: v.union(v.literal("email"), v.literal("telegram")),
-    kind: v.union(v.literal("crash"), v.literal("cancelled"), v.literal("test")),
+    kind: v.union(v.literal("crash"), v.literal("cancelled"), v.literal("test"), v.literal("sos")),
     ok: v.boolean(),
     error: v.optional(v.string()),
     at: v.number(),

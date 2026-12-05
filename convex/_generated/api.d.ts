@@ -24,6 +24,7 @@ import type * as lib_hash from "../lib/hash.js";
 import type * as lib_ingest from "../lib/ingest.js";
 import type * as lib_owner from "../lib/owner.js";
 import type * as lib_report from "../lib/report.js";
+import type * as lib_sos from "../lib/sos.js";
 import type * as lib_validate from "../lib/validate.js";
 import type * as migrations from "../migrations.js";
 import type * as telemetry from "../telemetry.js";
@@ -52,6 +53,7 @@ declare const fullApi: ApiFromModules<{
   "lib/ingest": typeof lib_ingest;
   "lib/owner": typeof lib_owner;
   "lib/report": typeof lib_report;
+  "lib/sos": typeof lib_sos;
   "lib/validate": typeof lib_validate;
   migrations: typeof migrations;
   telemetry: typeof telemetry;

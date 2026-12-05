@@ -3,6 +3,27 @@ import { mutation, query } from "./_generated/server";
 import { clampLimit, fail, ownedDevice } from "./lib/device";
 import { getOwnerId } from "./lib/owner";
 import { reportForOwner } from "./lib/report";
+import { sendNowForOwner, sosForOwner } from "./lib/sos";
+
+/** SOS from the phone app: alerts every active contact at once (repeat presses within 60 s count once). */
+export const sos = mutation({
+  args: { deviceId: v.string(), latitude: v.optional(v.number()), longitude: v.optional(v.number()) },
+  handler: async (ctx, args) => {
+    const ownerId = await getOwnerId(ctx);
+    if (!ownerId) return fail("Sign in first.");
+    return await sosForOwner(ctx, ownerId, args);
+  },
+});
+
+/** Alert contacts about a detected crash now instead of waiting for the end of the cancel window. */
+export const sendNow = mutation({
+  args: { deviceId: v.string(), eventId: v.string() },
+  handler: async (ctx, args) => {
+    const ownerId = await getOwnerId(ctx);
+    if (!ownerId) return fail("Sign in first.");
+    return await sendNowForOwner(ctx, ownerId, args);
+  },
+});
 
 /** Record a crash event, or cancel the newest open crash with the same id. */
 export const report = mutation({

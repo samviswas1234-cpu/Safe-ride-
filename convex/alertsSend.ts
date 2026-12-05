@@ -52,7 +52,7 @@ export const deliver = internalAction({
   args: {
     deviceId: v.id("devices"),
     eventId: v.optional(v.id("emergencyEvents")),
-    kind: v.union(v.literal("crash"), v.literal("cancelled"), v.literal("test")),
+    kind: v.union(v.literal("crash"), v.literal("cancelled"), v.literal("test"), v.literal("sos")),
   },
   handler: async (ctx, args): Promise<{ sent: number; skipped: string | null }> => {
     const payload: AlertPayload = await ctx.runQuery(internal.alerts.alertPayload, args);

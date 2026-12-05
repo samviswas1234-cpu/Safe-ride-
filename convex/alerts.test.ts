@@ -341,6 +341,87 @@ describe("crash alerts", () => {
   });
 });
 
+describe("app SOS", () => {
+  const sos = (args: { latitude?: number; longitude?: number } = { latitude: 9.2, longitude: 77.6 }) =>
+    alice().mutation(api.events.sos, { deviceId: D1, ...args });
+
+  test("alerts every active contact at once with the phone's position", async () => {
+    await seedActive("email");
+    await seedActive("telegram", 2);
+    const r = await sos();
+    expect(r).toMatchObject({ success: true });
+    await runScheduled();
+    expect(emails()[0].body.subject).toBe("SafeRide SOS: Ravi's bike");
+    expect(emails()[0].body.text).toContain("pressed SOS");
+    expect(emails()[0].body.text).toContain("from the rider's phone");
+    expect(emails()[0].body.text).toContain("q=9.20000,77.60000");
+    expect(telegrams()).toHaveLength(1);
+    expect((await deliveryRows()).map((d) => d.kind)).toEqual(["sos", "sos"]);
+    const [ev] = await alice().query(api.events.recent, { deviceId: D1 });
+    expect(ev).toMatchObject({ event_type: "sos", event_status: "confirmed", source: "app" });
+  });
+
+  test("a second press within a minute counts once; later presses alert again", async () => {
+    await seedActive("telegram");
+    const first = await sos();
+    expect(await sos()).toMatchObject({ success: true, duplicate: true, event_id: (first as { event_id: string }).event_id });
+    await runScheduled();
+    expect(telegrams()).toHaveLength(1);
+    vi.advanceTimersByTime(61_000);
+    expect(await sos()).not.toHaveProperty("duplicate");
+    await runScheduled();
+    expect(telegrams()).toHaveLength(2);
+  });
+
+  test("no position falls back to the last known one; no contacts is reported", async () => {
+    expect(await sos({})).toMatchObject({ success: true, no_contacts: true });
+    vi.advanceTimersByTime(61_000);
+    await seedActive("email");
+    await t.run((ctx) => ctx.db.insert("deviceStatus", {
+      deviceId: D1, fix: true, latitude: 9.1, longitude: 77.5, receivedAt: Date.now() - 3 * 60_000,
+    }));
+    await sos({});
+    await runScheduled();
+    expect(emails()[0].body.text).toContain("last known position, 3 min before the SOS");
+  });
+
+  test("validation and ownership", async () => {
+    expect(await errOf(sos({ latitude: 91, longitude: 0 }))).toBe("Invalid latitude.");
+    expect(await errOf(sos({ latitude: 9 }))).toBe("latitude and longitude must be given together.");
+    expect(await errOf(bob().mutation(api.events.sos, { deviceId: D1 }))).toBe("Device not found.");
+    expect(await errOf(t.mutation(api.events.sos, { deviceId: D1 }))).toBe("Sign in first.");
+  });
+});
+
+describe("send alert now", () => {
+  const sendNow = (eventId: string) => alice().mutation(api.events.sendNow, { deviceId: D1, eventId });
+  const crashId = async (event: unknown = CRASH) => ((await report(event)) as { event_id: string }).event_id;
+
+  test("alerts at once, and the 15 s run does not alert twice", async () => {
+    await seedActive("telegram");
+    const id = await crashId();
+    expect(await sendNow(id)).toMatchObject({ success: true });
+    vi.advanceTimersByTime(1);
+    await t.finishInProgressScheduledFunctions();
+    expect(telegrams()).toHaveLength(1); // well before the 15 s mark
+    vi.advanceTimersByTime(ALERT_DELAY_MS);
+    await runScheduled();
+    expect(telegrams()).toHaveLength(1);
+  });
+
+  test("refuses cancelled, simulated, unknown and other owners' crashes", async () => {
+    await seedActive("email");
+    const cancelled = await crashId();
+    await report(CANCEL);
+    expect(await errOf(sendNow(cancelled))).toBe("This crash was cancelled.");
+    const sim = await crashId({ ...CRASH, id: 7, source: "simulated" });
+    expect(await errOf(sendNow(sim))).toBe("Simulated crashes never alert anyone.");
+    expect(await errOf(sendNow("nope"))).toBe("Crash not found.");
+    const live = await crashId({ ...CRASH, id: 8 });
+    expect(await errOf(bob().mutation(api.events.sendNow, { deviceId: D1, eventId: live }))).toBe("Device not found.");
+  });
+});
+
 describe("test alerts", () => {
   test("need a contact, are marked as tests, and are rate limited", async () => {
     expect(await errOf(alice().mutation(api.alerts.sendTest, { deviceId: D1 })))
