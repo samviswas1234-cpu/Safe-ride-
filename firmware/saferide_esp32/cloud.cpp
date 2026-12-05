@@ -4,6 +4,7 @@
 #include <Preferences.h>
 #include <WiFi.h>
 #include <WiFiClientSecure.h>
+#include <mbedtls/md.h>
 #include <time.h>
 
 #include "certs.h"
@@ -384,6 +385,46 @@ void cloudForget() {
   xQueueReset(telemQ);
   xQueueReset(eventQ);
   bumpGen();
+}
+
+static void toHex(const uint8_t *in, size_t n, char *out) {
+  static const char digits[] = "0123456789abcdef";
+  for (size_t i = 0; i < n; i++) {
+    out[2 * i] = digits[in[i] >> 4];
+    out[2 * i + 1] = digits[in[i] & 15];
+  }
+  out[2 * n] = '\0';
+}
+
+const char *cloudProve(const char *nonce, char *out, size_t outSize) {
+  if (outSize < 65) return "buffer too small";
+  size_t n = strlen(nonce);
+  if (n < 8 || n > 64) return "nonce must be 8..64 hex characters";
+  for (size_t i = 0; i < n; i++) {
+    char ch = nonce[i];
+    if (!((ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f'))) return "nonce must be 8..64 hex characters";
+  }
+  char token[CLOUD_TOKEN_LEN + 1];
+  lockCfg();
+  memcpy(token, cfg.token, sizeof(token));
+  unlockCfg();
+  if (token[0] == '\0') return "no token set";
+
+  // The backend keeps only SHA-256(token), so that hex string is the shared key.
+  const mbedtls_md_info_t *md = mbedtls_md_info_from_type(MBEDTLS_MD_SHA256);
+  uint8_t digest[32], mac[32];
+  char key[65];
+  bool ok = md != NULL && mbedtls_md(md, (const uint8_t *)token, CLOUD_TOKEN_LEN, digest) == 0;
+  if (ok) {
+    toHex(digest, sizeof(digest), key);
+    ok = mbedtls_md_hmac(md, (const uint8_t *)key, 64, (const uint8_t *)nonce, n, mac) == 0;
+  }
+  memset(token, 0, sizeof(token));
+  memset(key, 0, sizeof(key));
+  memset(digest, 0, sizeof(digest));
+  if (!ok) return "crypto failed";
+  toHex(mac, sizeof(mac), out);
+  return NULL;
 }
 
 void cloudGetInfo(CloudInfo &out) {

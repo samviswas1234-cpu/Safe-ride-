@@ -1,8 +1,10 @@
 /*
-  SafeRide ESP32 firmware 2.0.0
+  SafeRide ESP32 firmware 2.2.0
   ESP32 DevKit + NEO-6M GPS + I2C OLED (+ optional MPU-6050). Reads GPS NMEA, prints one
   JSON line per second on USB serial (115200 baud), shows a short status on the OLED and,
   when configured, uploads to the Convex backend over Wi-Fi + HTTPS from a task on core 0.
+  The same JSON lines are also sent over Bluetooth LE (Nordic UART Service) to the phone app,
+  which may send a safe subset of the commands back (see ble.cpp / README.md).
 
   PROTOTYPE - NOT A CERTIFIED SAFETY DEVICE.
 
@@ -11,8 +13,9 @@
     OLED / MPU-6050 SDA -> GPIO21        SCL -> GPIO22      (shared I2C bus)
     All modules share GND with the ESP32. GPS VCC: 3.3 V, or 5 V if its TX is 3.3 V logic.
 
-  Libraries: TinyGPSPlus (Mikal Hart), SSD1306Ascii (Bill Greiman). WiFi, HTTPClient,
-  Preferences and Wire ship with the ESP32 Arduino core.
+  Libraries: TinyGPSPlus (Mikal Hart), SSD1306Ascii (Bill Greiman), NimBLE-Arduino 2.x
+  (h2zero). WiFi, HTTPClient, Preferences and Wire ship with the ESP32 Arduino core.
+  Wi-Fi + TLS + BLE need a larger app partition than the default (use min_spiffs).
 
   Serial protocol and commands: see README.md in this folder (newline-delimited JSON).
 */
@@ -24,9 +27,10 @@
 #include <stdarg.h>
 #include "SSD1306AsciiWire.h"
 #include "cloud.h"
+#include "ble.h"
 
 // ---------------------------------------------------------------- config ---
-#define FW_VERSION      "2.0.0"
+#define FW_VERSION      "2.2.0"
 #define DEVICE_NAME     "SafeRide-ESP32"
 
 #define GPS_RX_PIN      16       // ESP32 receives from GPS TX
@@ -121,6 +125,12 @@ float impactPeak = 0.0f;
 char cmdBuf[CMD_MAX + 1];
 uint16_t cmdLen = 0;
 bool cmdOverflow = false;
+bool cmdFromBle = false;           // set only while handleCommand() runs a line that came over BLE
+
+// BLE command line accumulator (separate from cmdBuf so a half-typed serial line survives)
+char bleBuf[CMD_MAX + 1];
+uint16_t bleLen = 0;
+bool bleOverflow = false;
 
 // OLED line cache: 6 text lines of up to 21 chars (+NUL)
 #define OLED_LINES 6
@@ -166,6 +176,7 @@ struct Line {
   void send() {
     b[n++] = '\n';
     Serial.write((const uint8_t *)b, n);
+    bleSendLine(b, n);                     // queues for the phone; no-op unless connected
     n--;
     b[n] = '\0';
   }
@@ -674,8 +685,9 @@ static void handleConfigCommand(const char *word, char *rest) {
   else ackOk(word, info);
 }
 
-static void handleCommand() {
-  char *s = cmdBuf;
+// line is edited in place (cmdBuf for serial, bleBuf for Bluetooth).
+static void handleCommand(char *line) {
+  char *s = line;
   while (*s == ' ' || *s == '\t') s++;
   if (*s == '\0') return;                   // blank line: not a command
 
@@ -689,6 +701,10 @@ static void handleCommand() {
     wl++;
   }
   word[wl] = '\0';
+  if (cmdFromBle && !bleAllowedCommand(word)) {      // checked on the word, before any handler runs
+    ackErr(wl > 0 ? word : "?", "not allowed over bluetooth");
+    return;
+  }
   if (wl > 0 && isConfigCommand(word) && (s[wl] == '\0' || s[wl] == ' ' || s[wl] == '\t' || s[wl] == '(')) {
     char *rest = s + wl;
     if (*rest == ' ' || *rest == '\t') rest++;          // exactly one separator
@@ -721,8 +737,20 @@ static void handleCommand() {
     if (strcmp(s, "sim") == 0) { cmdSim(s, args ? args : (char *)""); return; }
     if (strcmp(s, "help") == 0) {
       if (!noArgs) { ackErr(s, "bad args"); return; }
-      ackOk(s, "help() status() diag() crash() cancel() sim(spd) sim(lat,lon,spd) sim(off) selftest() "
+      ackOk(s, "help() status() diag() crash() cancel() prove(nonce) sim(spd) sim(lat,lon,spd) sim(off) selftest() "
                "config forget ssid <s> pass <p> token <hex> url <https> cloud on|off interval <10-3600>");
+      return;
+    }
+    if (strcmp(s, "prove") == 0) {                     // prove(<nonce>): identity proof for the phone app
+      char proof[65];
+      const char *err = noArgs ? "usage: prove(<nonce>)" : cloudProve(args, proof, sizeof(proof));
+      if (err) { ackErr(s, err); return; }
+      ackOk(s);
+      Line l;
+      header(l, "proof");
+      l.add(",\"proof\":\"%s\"", proof);
+      l.end();
+      l.send();
       return;
     }
     if (strcmp(s, "status") == 0) {
@@ -784,7 +812,7 @@ static void pollSerial() {
     char c = (char)Serial.read();
     if (c == '\n') {
       if (cmdOverflow) ackErr("?", "too long");
-      else if (cmdLen > 0) { cmdBuf[cmdLen] = '\0'; handleCommand(); }
+      else if (cmdLen > 0) { cmdBuf[cmdLen] = '\0'; handleCommand(cmdBuf); }
       cmdLen = 0;
       cmdOverflow = false;
     } else if (c == '\r' || cmdOverflow) {
@@ -795,6 +823,41 @@ static void pollSerial() {
       cmdOverflow = true;
     }
   }
+}
+
+// Bluetooth: same line rules as pollSerial(), but fed from the queue the NimBLE host task fills.
+// Also prints connect/disconnect status (only this core writes to Serial) and sends queued
+// notification chunks.
+static void pollBle() {
+  uint8_t ev;
+  while (blePopEvent(&ev)) {
+    printStatus(ev == BLE_EVT_CONNECTED ? "ble_connected" : "ble_disconnected");
+    bleLen = 0;                                      // a new link never continues an old line
+    bleOverflow = false;
+  }
+  if (bleRxDropped()) bleOverflow = true;            // queue overflowed: the line is broken
+  uint8_t u;
+  while (blePopRx(&u)) {
+    char c = (char)u;
+    if (c == '\n') {
+      if (bleOverflow) ackErr("?", "too long");
+      else if (bleLen > 0) {
+        bleBuf[bleLen] = '\0';
+        cmdFromBle = true;
+        handleCommand(bleBuf);
+        cmdFromBle = false;
+      }
+      bleLen = 0;
+      bleOverflow = false;
+    } else if (c == '\r' || bleOverflow) {
+      // ignore CR; discard the rest of an over-long line
+    } else if (bleLen < CMD_MAX) {
+      bleBuf[bleLen++] = c;
+    } else {
+      bleOverflow = true;
+    }
+  }
+  blePump();
 }
 
 // Print status lines produced by the uploader task (only this core writes to Serial).
@@ -812,6 +875,7 @@ void setup() {
   oledInit();
   imuOk = imuInit();
   cloudBegin();
+  bleBegin();
   printStatus("boot");
 #if OLED_SELF_TEST
   oledSelfTest();
@@ -832,6 +896,7 @@ void setup() {
 void loop() {
   feedGps();
   pollSerial();
+  pollBle();
   drainCloudStatus();
   unsigned long now = millis();
 

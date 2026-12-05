@@ -6,6 +6,7 @@ import { claimForOwner as claimHelper } from "./lib/claim";
 import { issueToken, revokeTokens } from "./lib/deviceToken";
 import { randomHex, sha256Hex } from "./lib/hash";
 import { ingestForOwner as ingestHelper } from "./lib/ingest";
+import { releaseDeviceData } from "./lib/release";
 
 const DEFAULT_CODE_TTL_MINUTES = 7 * 24 * 60;
 
@@ -69,15 +70,16 @@ export const setDeviceActive = internalMutation({
 });
 
 /**
- * Unlink a device from its owner so it can be paired again. Its upload tokens are revoked
- * too, so a token left on the old owner's hardware cannot post to the next owner's account.
+ * Unlink a device from its owner so it can be paired again (the same as the owner's
+ * devices.release). Upload tokens, unused pairing codes, emergency contacts, the last position
+ * and, in the background, history and events are wiped too, so the next owner inherits nothing
+ * of the old one's.
  */
 export const releaseDevice = internalMutation({
   args: { deviceCode: v.string() },
   handler: async (ctx, args) => {
     const device = await deviceByCode(ctx, args.deviceCode);
-    await ctx.db.patch(device._id, { ownerId: undefined, claimedAt: undefined });
-    await revokeTokens(ctx, device._id);
+    await releaseDeviceData(ctx, device);
     return null;
   },
 });

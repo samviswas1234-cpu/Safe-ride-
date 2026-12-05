@@ -14,7 +14,7 @@ import { internal } from "./_generated/api";
 import { httpAction, type ActionCtx } from "./_generated/server";
 import { CANCEL_WINDOW_S, escapeHtml } from "./lib/alerts";
 import { DEVICE_TOKEN_PATTERN } from "./lib/deviceToken";
-import { sha256Hex } from "./lib/hash";
+import { sameSecret, sha256Hex } from "./lib/hash";
 
 /** Firmware lines are well under 512 bytes; anything much larger is not from a device. */
 export const MAX_BODY_BYTES = 2048;
@@ -153,14 +153,6 @@ http.route({
     return page(200, "Alerts stopped", "<p>You will not get any more crash alerts from this device.</p>");
   }),
 });
-
-/** Constant-time string comparison for the webhook secret. */
-function sameSecret(a: string, b: string): boolean {
-  if (a.length !== b.length) return false;
-  let diff = 0;
-  for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
-  return diff === 0;
-}
 
 /** Answer a Telegram update by returning a Bot API call as the webhook response. */
 function telegramReply(chatId: number | string, text: string): Response {

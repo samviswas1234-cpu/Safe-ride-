@@ -9,6 +9,7 @@ import {
   type EventMessage,
   type GpsNoFixMessage,
   type GpsTelemetry,
+  type ProofMessage,
   type Telemetry,
 } from "./serialProtocol.ts";
 
@@ -232,6 +233,12 @@ function parseConfig(o: Record<string, unknown>, device: string | null, fw: stri
   };
 }
 
+function parseProof(o: Record<string, unknown>, device: string | null, fw: string | null): ProofMessage {
+  const proof = o.proof;
+  if (typeof proof !== "string" || !/^[0-9a-f]{64}$/.test(proof)) fail("invalid proof");
+  return { type: "proof", device, fw, proof };
+}
+
 function parseEvent(o: Record<string, unknown>, device: string | null, fw: string | null): EventMessage {
   if (o.event === "crash_cancelled") {
     return { type: "event", event: "crash_cancelled", device, fw, id: readEventId(o) };
@@ -302,6 +309,9 @@ function parseFields(o: Record<string, unknown>): Telemetry {
   }
   if (type === "config") {
     return parseConfig(o, device, fw);
+  }
+  if (type === "proof") {
+    return parseProof(o, device, fw);
   }
   return fail("unknown message type");
 }

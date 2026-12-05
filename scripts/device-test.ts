@@ -31,9 +31,10 @@ const isDiag = (r: Row) => r.line.includes('"type":"diag"');
 const isEvent = (r: Row) => r.line.includes('"type":"event"');
 const isAck = (r: Row) => r.line.includes('"type":"ack"');
 const isConfig = (r: Row) => r.line.includes('"type":"config"');
+const isProof = (r: Row) => r.line.includes('"type":"proof"');
 // Cloud uploader notices (ESP32 2.0.0+) are status lines but not readings.
 const isCloudStatus = (r: Row) => /"type":"status","status":"(wifi_|upload_|auth_|event_)/.test(r.line);
-const isReading = (r: Row) => !isDiag(r) && !isEvent(r) && !isAck(r) && !isConfig(r) && !isCloudStatus(r);
+const isReading = (r: Row) => !isDiag(r) && !isEvent(r) && !isAck(r) && !isConfig(r) && !isProof(r) && !isCloudStatus(r);
 const readings = rows.slice(bootIdx + 1).filter(isReading).slice(0, want);
 const diagRows = rows.filter(isDiag);
 const eventRows = rows.filter(isEvent);
@@ -55,10 +56,11 @@ readings.forEach((r, i) => {
       : m.type === "ack" ? `ack:${m.cmd}`
       : m.type === "status" ? `status:${m.status}`
       : m.type === "config" ? "config"
+      : m.type === "proof" ? "proof"
       : `${m.fix ? "gps:fix" : "gps:nofix"}${m.sim ? ":sim" : ""}`;
     if (m.device !== "SafeRide-ESP32") fail(`device=${m.device}`);
     if (!m.fw || !FW.test(m.fw)) fail(`fw=${m.fw}`);
-    if (m.type === "diag" || m.type === "event" || m.type === "ack" || m.type === "config") {
+    if (m.type === "diag" || m.type === "event" || m.type === "ack" || m.type === "config" || m.type === "proof") {
       fail(`${m.type} line counted as a reading`);
     } else if (m.type === "gps" && m.sim) {
       warn("SIMULATED reading (sim:true): not a real position, never forwarded");

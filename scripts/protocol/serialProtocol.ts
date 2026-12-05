@@ -6,6 +6,16 @@ export const SERIAL_BAUD_RATE = 115200;
 /** Host command that cancels an active crash alert on the device. */
 export const CANCEL_COMMAND = "cancel()\n";
 
+/**
+ * Host command that makes the device prove it holds its upload token (firmware 2.2.0+). The
+ * nonce comes from the backend (devices.linkChallenge): 8 to 64 lower-case hex characters.
+ * Allowed over BLE. The reply is a ProofMessage; send its `proof` to devices.verifyLink.
+ */
+export function proveCommand(nonce: string): string {
+  if (!/^[0-9a-f]{8,64}$/.test(nonce)) throw new RangeError("nonce must be 8 to 64 lower-case hex characters");
+  return `prove(${nonce})\n`;
+}
+
 /** Longest accepted line in characters, excluding the line terminator. */
 export const MAX_LINE_LENGTH = 512;
 
@@ -20,6 +30,19 @@ interface MessageBase {
  * "boot" and "no_gps_data" are the original statuses. The ESP32 firmware (2.0.0+) adds the
  * cloud uploader's: wifi_connected, wifi_lost, upload_dropped and auth_failed (these two may
  * carry an "http" field that this parser ignores), event_expired and event_queue_full.
+ * Firmware 2.1.0+ adds ble_connected and ble_disconnected (a phone linked or dropped over BLE).
+ * Firmware 2.2.0+ adds the prove command and its "proof" reply (see ProofMessage).
+ *
+ * BLE transport (firmware 2.1.0+): the same JSON lines are also notified over the Nordic UART
+ * Service, service 6E400001-B5A3-F393-E0A9-E50E24DCCA9E, RX (phone writes commands, write or
+ * write-without-response) 6E400002-..., TX (device notifies lines) 6E400003-.... The device
+ * advertises as "SafeRide-XXXX" (XXXX = last 2 bytes of its Bluetooth MAC, upper-case hex). A
+ * line (including its LF terminator) is split into notifications of at most MTU - 3 bytes, so the phone
+ * must reassemble until the LF; nothing is sent until it subscribes to TX over an encrypted link
+ * (LE Secure Connections, Just Works bonding; new bonds only in the first 120 s after boot).
+ * Commands written to RX use the same syntax as serial, one per LF-terminated line (max 200
+ * characters). Only status, diag, config, cancel, crash, interval, forget, help and prove (2.2.0+)
+ * are accepted; anything else gets {"type":"ack","ok":false,"error":"not allowed over bluetooth"}.
  */
 export const STATUS_VALUES = [
   "boot",
@@ -30,6 +53,8 @@ export const STATUS_VALUES = [
   "auth_failed",
   "event_expired",
   "event_queue_full",
+  "ble_connected",
+  "ble_disconnected",
 ] as const;
 export type StatusValue = (typeof STATUS_VALUES)[number];
 
@@ -149,7 +174,25 @@ export interface ConfigMessage extends MessageBase {
   pass_set: boolean;
 }
 
-export type Telemetry = StatusMessage | GpsTelemetry | DiagMessage | EventMessage | AckMessage | ConfigMessage;
+/**
+ * Reply to prove(<nonce>) (firmware 2.2.0+), after its ack: HMAC-SHA256 of the nonce, keyed with
+ * the hex SHA-256 of the device's upload token, as 64 lower-case hex characters. It cannot be
+ * turned back into the token. The phone app passes it to devices.verifyLink on the backend, which
+ * is how it knows this Bluetooth device is the physical device of an account's device record.
+ */
+export interface ProofMessage extends MessageBase {
+  type: "proof";
+  proof: string;
+}
+
+export type Telemetry =
+  | StatusMessage
+  | GpsTelemetry
+  | DiagMessage
+  | EventMessage
+  | AckMessage
+  | ConfigMessage
+  | ProofMessage;
 
 /**
  * Splits a stream of decoded text into complete lines.

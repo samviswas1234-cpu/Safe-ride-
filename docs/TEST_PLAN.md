@@ -91,6 +91,9 @@ Use a Convex dev deployment and a Clerk development instance, never production. 
 - [ ] Turn history on. Confirm readings appear only after that change, then turn it off.
 - [ ] Optional browser path: forward a serial line through `telemetry.ingest` and `events.report` from the frontend, and confirm the same result as the direct upload.
 - [ ] Optional: confirm `admin:releaseDevice` revokes the device's upload token.
+- [ ] Pair two devices to one account. Confirm `devices.list` returns both and `devices.status` works for each.
+- [ ] Add and confirm an emergency contact, then call `devices.release`. Confirm `devices.list` no longer has the device, its upload token gets 401, and after pairing it to a second account that account sees no contacts, events or position.
+- [ ] Bluetooth link check on a provisioned board (firmware 2.2.0+): `devices.linkChallenge`, send `prove(<nonce>)` over BLE, pass the `proof` to `devices.verifyLink`. Confirm `verified:true`. Repeat with a board of another device record and with a reused proof. Confirm both are refused.
 
 ## Stage 6: Recovery checks
 

@@ -57,6 +57,10 @@ The rider signs in on the phone app with the account the device is paired to, an
 
 ## Done
 
+### Several devices per account, forgetting a device, and a verified Bluetooth link
+
+The backend assumed one device per account and an admin handling every unpairing, which left three gaps for the phone app. `devices.list` now returns every owned device (`devices.mine` is unchanged). `devices.release` lets the owner forget a device, and it, like `admin:releaseDevice`, now wipes the old owner's contacts, last position, history and events so the next owner inherits none of it (before, an admin release left them in place). Firmware 2.2.0 adds `prove(<nonce>)`, and `devices.linkChallenge` and `devices.verifyLink` use it to check that a Bluetooth device holds the upload token of the device record the app thinks it is. The phone app still has to call them: show all devices, call `devices.release` from "Forget device", and run the check after Bluetooth pairing.
+
 ### Scripts and tests moved from Deno to Node 24
 
 The dev scripts and their tests used Deno, and nothing in this repo was ever deployed on Deno. They now run on Node 24 with native TypeScript (`node scripts/<name>.ts`), and the protocol and migration tests are part of the vitest suite. CI no longer installs Deno, so the repo has one toolchain ahead of Deno's sunset.

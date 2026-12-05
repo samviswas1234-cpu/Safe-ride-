@@ -14,7 +14,7 @@ Both paths run the same validation and storage code. The dashboard (in the front
 | `schema.ts` | Tables: `devices`, `deviceStatus`, `gpsReadings`, `emergencyEvents`, `claimCodes`, `deviceTokens`, `alertContacts`, `alertInvites`, `alertDeliveries`, `pairingAttempts`, `legacyImport` |
 | `alerts.ts` | Emergency contacts and crash alerts: `contacts`, `addEmailContact`, `addTelegramContact`, `removeContact`, `sendTest`, `deliveries` |
 | `alertsSend.ts` | Internal actions that send email (Resend) and Telegram messages |
-| `devices.ts` | `mine`, `status`, `claim`, `updateSettings`, `issueUploadToken`, `revokeUploadTokens` |
+| `devices.ts` | `list`, `mine`, `status`, `claim`, `release`, `updateSettings`, `issueUploadToken`, `revokeUploadTokens`, `linkChallenge`, `verifyLink` |
 | `http.ts` | Device upload endpoints, the email confirm/unsubscribe pages, and the Telegram webhook |
 | `deviceApi.ts` | Internal mutations behind those endpoints |
 | `telemetry.ts` | `ingest`, `history` |
@@ -56,7 +56,7 @@ npx convex run admin:issueClaimCode '{"deviceCode":"SR-DEMO-001"}'
 
 `issueClaimCode` prints the 32-character code once. Only its SHA-256 hash is stored. The code is single use and expires after 7 days. Pass `"ttlMinutes"` to change that. It refuses devices that are already linked or inactive. Never commit codes.
 
-Other admin functions: `admin:setDeviceActive '{"deviceCode":"...","isActive":false}'` and `admin:releaseDevice '{"deviceCode":"..."}'`. `releaseDevice` unlinks a device so it can be paired again, and revokes its upload tokens.
+Other admin functions: `admin:setDeviceActive '{"deviceCode":"...","isActive":false}'` and `admin:releaseDevice '{"deviceCode":"..."}'`. `releaseDevice` does what the owner's `devices.release` does (see below): it unlinks the device so it can be paired again and wipes what the old owner left on it.
 
 ## Device upload tokens (ESP32)
 
@@ -92,6 +92,29 @@ Every request needs the headers `Authorization: Bearer <token>` and `Content-Typ
 | 429 | `Too many requests.` (telemetry more than once a second per device; events are not limited) | Retries later |
 
 The server stamps the arrival time as the reading's time. The firmware therefore never queues old telemetry; it only retries events.
+
+## Several devices, and forgetting one
+
+An account can own more than one device. `devices.list` returns all of them (oldest first, at most 50). `devices.mine` still returns only the first, for clients that show a single device. Every other function takes a `deviceId`, so they already work per device.
+
+`devices.release` is the owner's "forget device". It cannot be undone and pairing again needs a new code from the project owner. In the same transaction it:
+- unlinks the device from the account, and resets history to off with 7 days kept;
+- revokes the upload tokens (a token left on the hardware can no longer post);
+- deletes unused pairing codes, the emergency contacts and the last position.
+
+Right after, in the background (bounded, `crons.purgeDevice`), it deletes the GPS history, the events and the alert log up to the moment of release. `admin:releaseDevice` does exactly the same, so the next owner never inherits the previous one's contacts, locations or crash history.
+
+## Checking that a Bluetooth device is the account's device
+
+The phone app keeps its own Bluetooth id next to the server's device id, and a name like `SafeRide-A1F4` proves nothing: anyone can advertise it. The link check makes the device prove it holds the upload token of that device record, without the token ever leaving it:
+
+1. The app calls `devices.linkChallenge({deviceId})` and gets `{nonce, expires_at}` (valid 2 minutes, single use).
+2. The app writes `prove(<nonce>)` to the device over BLE. The device acks, then sends `{"type":"proof","proof":"<64 hex>"}`.
+3. The app calls `devices.verifyLink({deviceId, proof})`. `{success:true, verified:true}` means this Bluetooth device is the physical device of that record. The app then stores the binding.
+
+The proof is HMAC-SHA256 of the nonce, keyed with the hex SHA-256 of the token (the value the server stores). It needs firmware 2.2.0+ and a device that has been provisioned with a token (`scripts/provision-esp32.ps1`). It does not need Wi-Fi to be on. An unprovisioned device cannot be checked: `devices.linkChallenge` refuses with `This device has no upload token, so it cannot prove its identity. Provision it first.` Re-run the check after the token is reissued, because the old token no longer proves anything.
+
+Limits: the server holds the key (the token's hash), so someone who could read the database could forge a proof. The check stops a wrong or lookalike device, not an attacker with database access.
 
 ## Crash alerts
 
@@ -142,7 +165,11 @@ Public functions need a signed-in Clerk user. Mutations never throw for expected
 
 | Function | Args | Returns | Errors |
 | --- | --- | --- | --- |
-| `devices.mine` (query) | none | `{id, display_name, store_history, history_retention_days}` or `null` | none |
+| `devices.list` (query) | none | every owned device, oldest first: `{id, device_code, display_name, is_active, store_history, history_retention_days, claimed_at}`; `[]` when signed out | none |
+| `devices.mine` (query) | none | the first of those as `{id, display_name, store_history, history_retention_days}`, or `null` | none |
+| `devices.release` (mutation) | `deviceId` | `{success:true}` | `Sign in first.`, `Device not found.` |
+| `devices.linkChallenge` (mutation) | `deviceId` | `{success:true, nonce, expires_at}` | `Sign in first.`, `Device not found.`, `This device is inactive.`, `This device has no upload token, so it cannot prove its identity. Provision it first.` |
+| `devices.verifyLink` (mutation) | `deviceId`, `proof` (64 hex characters) | `{success:true, device_id, verified:true}` | `Sign in first.`, `Device not found.`, `Proof must be 64 hex characters.`, `Ask for a new challenge first.`, `That Bluetooth device could not prove it is this device.` |
 | `devices.status` (query) | `deviceId` | `{fix, latitude, longitude, speed_kmph, satellites, hdop, fix_age_ms, firmware_version, received_at}` or `null` | none |
 | `devices.claim` (mutation) | `code` (32 hex characters, case and spaces ignored) | `{success:true, device_id, display_name}` | `Sign in first.`, `Too many failed attempts. Wait 15 minutes and try again.`, `Enter the 32-character pairing code.`, `Pairing code is invalid, expired, or already used.`, `This device is already linked to an account or is inactive. Contact the project owner.` |
 | `devices.updateSettings` (mutation) | `deviceId`, `storeHistory?`, `historyRetentionDays?` | `{success:true}` | `Sign in first.`, `Device not found.`, `Retention must be a whole number of days from 1 to 90.` |
@@ -156,6 +183,10 @@ Public functions need a signed-in Clerk user. Mutations never throw for expected
 | `alerts.sendTest` (mutation) | `deviceId` | `{success:true}` | `Sign in first.`, `Device not found.`, `Add and confirm an emergency contact first.`, `Wait a minute between test alerts.` |
 | `alerts.deliveries` (query) | `deviceId`, `limit?` (1-100, default 20) | newest first: `{kind, channel, contact_id, event_id, ok, error, at}` | none |
 | `events.recent` (query) | `deviceId`, `limit?` (1-50, default 10) | newest first: `{id, event_type, event_status, source, device_event_id, latitude, longitude, speed_before, speed_after, peak_g, cancelled_at, created_at}` | none |
+| `events.sos` (mutation) | `deviceId`, `latitude?`, `longitude?` (the phone's position, both or neither) | `{success:true, event_id}`, plus `duplicate:true` for a press within 60 s of the last, or `no_contacts:true` when nobody can be alerted | `Sign in first.`, `Device not found.`, `This device is inactive.`, `Invalid latitude.`, `Invalid longitude.`, `latitude and longitude must be given together.` |
+| `events.sendNow` (mutation) | `deviceId`, `eventId` (a detected crash) | `{success:true, event_id}` | `Sign in first.`, `Device not found.`, `Crash not found.`, `Simulated crashes never alert anyone.`, `This crash was cancelled.`, `Add and confirm an emergency contact first.` |
+
+SOS is stored as `event_type:"sos"`, `event_status:"confirmed"`, `source:"app"`. It has no cancel window: active contacts are alerted at once (delivery `kind:"sos"`), with the device's last position if under 30 minutes old when the phone sends none. `events.sendNow` leaves the 15 s delivery scheduled, which then skips contacts that already got the alert.
 
 Notes:
 - Failed pairing attempts are counted per user: at most 5 per 15 minutes. After that, even the right code is refused. "Already linked or inactive" does not count as a failure and leaves the code usable.
@@ -178,6 +209,7 @@ Off by default. The owner turns it on with `devices.updateSettings` (the dashboa
 - No public data. Nothing here is readable without signing in as the owner.
 - Pairing codes are stored only as SHA-256 hashes. Failed attempts are deleted after a day. Expired codes, and codes used more than 30 days ago, are deleted by the hourly cron.
 - Emergency contacts get a location only when a real crash is not cancelled, and only after they opted in. Link codes are stored as SHA-256 hashes and work once. Delivery logs are deleted after 90 days.
+- Releasing a device (by the owner or an admin) wipes the owner's contacts, last position, history, events and alert log, so the next owner inherits none of it.
 - `admin:*`, `deviceApi:*` and `alertsSend:*` functions are internal and cannot be called from a browser.
 - Upload tokens are stored only as SHA-256 hashes, and the firmware never prints them. A token only lets a device add data to its owner's account. It cannot read anything.
 
@@ -200,6 +232,7 @@ Tests run in vitest with `convex-test`. They cover:
 - pairing: rate limit, reuse, expiry;
 - ingest, events and settings;
 - owner-only queries;
+- several devices per account, releasing a device, and the Bluetooth link check;
 - the device HTTP endpoints and upload tokens;
 - crash alerts: opt-in, the cancel window, follow-ups, limits and the Telegram webhook;
 - the crons and the migration import.

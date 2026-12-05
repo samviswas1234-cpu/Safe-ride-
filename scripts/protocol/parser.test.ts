@@ -1,6 +1,6 @@
 // Run from the repo root: npm test
 import { assert, expect, test } from "vitest";
-import { LineSplitter } from "./serialProtocol.ts";
+import { LineSplitter, proveCommand } from "./serialProtocol.ts";
 import { parseTelemetryLine } from "./telemetryValidation.ts";
 
 const H = '"device":"SafeRide-ESP32","fw":"2.0.0"';
@@ -148,7 +148,7 @@ test("config line", () => {
 });
 
 test("cloud status lines", () => {
-  for (const status of ["wifi_connected", "wifi_lost", "upload_dropped", "auth_failed", "event_expired", "event_queue_full"]) {
+  for (const status of ["wifi_connected", "wifi_lost", "upload_dropped", "auth_failed", "event_expired", "event_queue_full", "ble_connected", "ble_disconnected"]) {
     expect((parse(line(`"type":"status","status":"${status}"`)) as { status: string }).status).toStrictEqual(status);
   }
   // An http field on upload_dropped / auth_failed is ignored.
@@ -247,4 +247,25 @@ test("LineSplitter handles chunks and overflow", () => {
   expect(s.push(":2}\n")).toStrictEqual(['{"b":2}']);
   const small = new LineSplitter(10);
   expect(small.push("x".repeat(50) + "\nok\n")).toStrictEqual(["ok"]);
+});
+
+const PROOF = "0123456789abcdef".repeat(4);
+
+test("proof line (reply to prove)", () => {
+  expect(parse(line(`"type":"proof","proof":"${PROOF}"`))).toStrictEqual({
+    type: "proof", device: "SafeRide-ESP32", fw: "2.0.0", proof: PROOF,
+  });
+  rejected(line('"type":"proof"'));
+  rejected(line(`"type":"proof","proof":"${PROOF.slice(1)}"`));          // 63 characters
+  rejected(line(`"type":"proof","proof":"${PROOF.toUpperCase()}"`));      // the firmware sends lower case
+  rejected(line(`"type":"proof","proof":"${"g".repeat(64)}"`));
+  rejected(line("\"type\":\"proof\",\"proof\":5"));
+});
+
+test("proveCommand builds the line the firmware expects and refuses a bad nonce", () => {
+  expect(proveCommand("00ff00ff")).toStrictEqual("prove(00ff00ff)\n");
+  expect(proveCommand("a".repeat(64))).toStrictEqual(`prove(${"a".repeat(64)})\n`);
+  for (const bad of ["", "abc", "a".repeat(65), "ABCDEF12", "0123456g", "0123456) status(", "0123 4567"]) {
+    expect(() => proveCommand(bad), bad).toThrow(RangeError);
+  }
 });

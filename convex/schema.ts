@@ -31,6 +31,9 @@ export default defineSchema({
     legacyId: v.optional(v.string()),
     // When the owner last sent a test crash alert (rate limit).
     lastTestAlertAt: v.optional(v.number()),
+    // Open challenge for the Bluetooth link check (see lib/link.ts): single use, short-lived.
+    linkNonce: v.optional(v.string()),
+    linkNonceExpiresAt: v.optional(v.number()),
   })
     .index("by_code", ["deviceCode"])
     .index("by_owner", ["ownerId"])

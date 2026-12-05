@@ -321,6 +321,11 @@ The coordinates above are illustrative only, not a live location.
 
   `forget`                            Erase the stored Wi-Fi, token and
                                       cloud settings
+
+  `prove(<nonce>)`                    Prove the device holds its upload
+                                      token (firmware 2.2.0+): replies with
+                                      a `proof` line for the phone app's
+                                      Bluetooth link check
   -----------------------------------------------------------------------
 
 `scripts/provision-esp32.ps1` runs these commands for you:
@@ -445,12 +450,16 @@ UI.
 
 The dashboard uses this backend through Convex functions:
 
--   **Live queries:** `devices.mine` and `devices.status` for the signed-in
-    owner's devices and latest state, `telemetry.history` (only if history
-    is on), and `events.recent` for crash events.
+-   **Live queries:** `devices.list` (all of the owner's devices; `devices.mine`
+    is the first) and `devices.status` for the signed-in owner's devices and
+    latest state, `telemetry.history` (only if history is on), and
+    `events.recent` for crash events.
 -   **Mutations:** `devices.claim` (pair with a claim code),
-    `devices.updateSettings` (history and retention), and
-    `devices.issueUploadToken` (issue a device upload token).
+    `devices.release` (forget a device and wipe what it holds for the
+    owner), `devices.updateSettings` (history and retention),
+    `devices.issueUploadToken` (issue a device upload token), and
+    `devices.linkChallenge` / `devices.verifyLink` (prove that a Bluetooth
+    device is the physical device of a record).
 -   **Browser forwarding path:** the dashboard can read the USB serial
     stream with Web Serial and forward lines with `telemetry.ingest` and
     `events.report`. This path still exists and is now secondary to the

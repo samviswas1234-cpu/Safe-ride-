@@ -105,6 +105,39 @@ export const pruneAlerts = internalMutation({
   },
 });
 
+/**
+ * Delete what a released device kept from its previous owner: GPS history, events and alert
+ * delivery log, up to `before` (the moment of release, so a new owner's rows survive).
+ * Bounded per run; reschedules itself while more remain. Scheduled by lib/release.ts.
+ */
+export const purgeDevice = internalMutation({
+  args: { deviceId: v.id("devices"), before: v.number() },
+  handler: async (ctx, args): Promise<{ deleted: number }> => {
+    let budget = DELETE_BUDGET;
+    const readings = await ctx.db.query("gpsReadings")
+      .withIndex("by_device_recorded", (q) => q.eq("deviceId", args.deviceId).lte("recordedAt", args.before))
+      .take(budget);
+    for (const row of readings) await ctx.db.delete(row._id);
+    budget -= readings.length;
+    const events = budget > 0
+      ? await ctx.db.query("emergencyEvents")
+        .withIndex("by_device_created", (q) => q.eq("deviceId", args.deviceId).lte("createdAt", args.before))
+        .take(budget)
+      : [];
+    for (const row of events) await ctx.db.delete(row._id);
+    budget -= events.length;
+    const deliveries = budget > 0
+      ? await ctx.db.query("alertDeliveries")
+        .withIndex("by_device_at", (q) => q.eq("deviceId", args.deviceId).lte("at", args.before))
+        .take(budget)
+      : [];
+    for (const row of deliveries) await ctx.db.delete(row._id);
+    budget -= deliveries.length;
+    if (budget === 0) await ctx.scheduler.runAfter(0, internal.crons.purgeDevice, args);
+    return { deleted: DELETE_BUDGET - budget };
+  },
+});
+
 const crons = cronJobs();
 crons.daily("prune history", { hourUTC: 3, minuteUTC: 0 }, internal.crons.pruneHistory, {});
 crons.hourly("prune attempts and claim codes", { minuteUTC: 17 }, internal.crons.pruneAttempts, {});

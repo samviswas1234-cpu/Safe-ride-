@@ -49,6 +49,12 @@ const char *cloudSetEnabled(bool on);           // on requires ssid + token + ur
 const char *cloudSetInterval(long seconds);     // 10..3600
 void cloudForget();                             // erase everything, disconnect
 
+// Proof that this device holds the upload token, for the phone's Bluetooth link check
+// (devices.verifyLink on the backend). Writes 64 lowercase hex characters to out (outSize >= 65):
+// HMAC-SHA256 of the nonce, keyed with the hex SHA-256 of the token. The token itself never
+// leaves the device. Returns NULL on success, else a short error text.
+const char *cloudProve(const char *nonce, char *out, size_t outSize);
+
 void cloudGetInfo(CloudInfo &out);
 void cloudGetStats(CloudStats &out);
 bool cloudActive();                             // enabled and fully configured
