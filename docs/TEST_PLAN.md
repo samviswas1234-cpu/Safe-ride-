@@ -76,7 +76,7 @@ Use a Convex dev deployment, never production.
 Use a Convex dev deployment and a Clerk development instance, never production. Run these from the repository root.
 
 - [ ] Run `npm test` and `npm run typecheck`. Both pass.
-- [ ] Run `deno test scripts/protocol scripts/migrate`. It passes.
+- [ ] Run `npm test`. It passes, including the protocol and migration tests.
 - [ ] Start a dev deployment (`npx convex dev`) and set `CLERK_JWT_ISSUER_DOMAIN`. See `convex/README.md`.
 - [ ] Sign up or sign in through Clerk (email, password, email code), using the frontend repository or the `scripts/` helpers.
 - [ ] Pair the device with the code. Confirm success and that the device appears under `devices.mine`.

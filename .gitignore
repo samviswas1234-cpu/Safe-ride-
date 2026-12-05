@@ -237,4 +237,3 @@ supabase/.temp/
 convex.json
 .env.local
 node_modules/
-deno.lock

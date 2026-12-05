@@ -3,7 +3,7 @@
 //
 //   $env:CLERK_SECRET_KEY = Read-Host -MaskInput "Clerk dev secret key"
 //   $env:CONVEX_URL = "https://<name>.convex.cloud"     # or CONVEX_URL in .env.local at the repo root
-//   deno run --allow-net --allow-env --allow-read --allow-write --allow-run scripts/setup-account.ts --email you@example.com
+//   node scripts/setup-account.ts --email you@example.com
 //
 // Options:
 //   --email <address>      required
@@ -16,7 +16,8 @@
 // feature) with the Convex integration enabled. If minting a token fails, the script falls back
 // to admin:claimForOwner and says so. The password is random, never printed, and saved with the
 // ids in .saferide/account.json (git-ignored). CLERK_SECRET_KEY is read from the environment only.
-import { parseArgs } from "jsr:@std/cli@1/parse-args";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { parseArgs } from "node:util";
 import { anyApi, clerk, convexRun, die, resolveConvexUrl, SAFERIDE_DIR, userClient } from "./convex-cli.ts";
 
 const ACCOUNT_FILE = new URL("account.json", SAFERIDE_DIR);
@@ -39,21 +40,26 @@ function generatePassword() {
 }
 
 function loadSaved(): SavedAccount | null {
-  try { return JSON.parse(Deno.readTextFileSync(ACCOUNT_FILE)); } catch { return null; }
+  try { return JSON.parse(readFileSync(ACCOUNT_FILE, "utf8")); } catch { return null; }
 }
 
 function save(account: SavedAccount) {
-  Deno.mkdirSync(SAFERIDE_DIR, { recursive: true });
-  Deno.writeTextFileSync(ACCOUNT_FILE, JSON.stringify(account, null, 2) + "\n");
+  mkdirSync(SAFERIDE_DIR, { recursive: true });
+  writeFileSync(ACCOUNT_FILE, JSON.stringify(account, null, 2) + "\n");
 }
 
 type ClerkUser = { id: string };
 
 if (import.meta.main) {
-  const args = parseArgs(Deno.args, { string: ["email", "device-code", "device-name"], boolean: ["prod", "direct-claim"] });
+  const { values: args } = parseArgs({
+    args: process.argv.slice(2),
+    options: { email: { type: "string" }, "device-code": { type: "string" }, "device-name": { type: "string" }, prod: { type: "boolean" }, "direct-claim": { type: "boolean" } },
+    allowPositionals: true,
+    strict: true,
+  });
   const email = (args.email ?? "").trim().toLowerCase();
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) die("Pass --email <address>.");
-  const secret = Deno.env.get("CLERK_SECRET_KEY");
+  const secret = process.env.CLERK_SECRET_KEY;
   if (!secret) {
     die('Set CLERK_SECRET_KEY first (Clerk dashboard > API keys, dev instance).\n  PowerShell: $env:CLERK_SECRET_KEY = Read-Host -MaskInput "Clerk secret key"');
   }
@@ -95,7 +101,7 @@ if (import.meta.main) {
     save(account);
     console.log(`[2/4] Already paired with "${owned.display_name}" (${owned.id}). Nothing to pair.`);
     console.log("[4/4] Done.");
-    Deno.exit(0);
+    process.exit(0);
   }
 
   // 3. Device + one-time pairing code -----------------------------------------

@@ -486,7 +486,7 @@ saferide/
 │   ├── TEST_PLAN.md
 │   └── FUTURE_CHANGES.md
 ├── .github/workflows/
-│   ├── test.yml            PRs: Convex typecheck + tests, Deno tests
+│   ├── test.yml            PRs: typecheck + npm test (Node 24)
 │   └── deploy.yml          push to main: npx convex deploy
 ├── package.json            npm test, npm run typecheck
 └── README.md
@@ -549,8 +549,9 @@ triples that.
 See `convex/README.md` for setup and function contracts.
 
 **CI and deploy.** `.github/workflows/test.yml` runs on pull requests:
-Convex typecheck and tests, then Deno protocol and migration tests.
-`.github/workflows/deploy.yml` runs on pushes to `main` and executes
+typecheck and `npm test` on Node 24. `npm test` covers the Convex tests
+and the protocol and migration tests.
+`.github/workflows/deploy.yml` also uses Node 24, runs on pushes to `main` and executes
 `npx convex deploy` using the `CONVEX_DEPLOY_KEY` secret.
 
 ### 5.2 Crash alerts
@@ -663,9 +664,8 @@ The full checklist is in `docs/TEST_PLAN.md`. In outline:
 
 ### Stage 4 --- Backend checks
 
--   Run `npm test`, `npm run typecheck` and
-    `deno test scripts/protocol scripts/migrate` from the repository
-    root.
+-   Run `npm test` (includes the protocol and migration tests) and
+    `npm run typecheck` from the repository root.
 -   Check pairing, history opt-in and retention behaviour.
 
 ### Stage 5 --- Recovery checks

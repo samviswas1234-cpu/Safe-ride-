@@ -1,28 +1,30 @@
-// Shared helpers for the Deno scripts: Convex CLI runner, Convex URL lookup, and the
+// Shared helpers for the dev scripts: Convex CLI runner, Convex URL lookup, and the
 // Clerk Backend API calls used to act as a test user. Plain fetch, no SDK. Never logs secrets.
-import { ConvexHttpClient } from "npm:convex@1/browser";
-import { anyApi } from "npm:convex@1/server";
+import { execFile } from "node:child_process";
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
+import { ConvexHttpClient } from "convex/browser";
+import { anyApi } from "convex/server";
 
 export { anyApi, ConvexHttpClient };
 
 const ROOT = new URL("../", import.meta.url);
-export const REPO_DIR = decodeURIComponent(ROOT.pathname).replace(/^\/(\w:)/, "$1");
+export const REPO_DIR = fileURLToPath(ROOT);
 export const SAFERIDE_DIR = new URL(".saferide/", ROOT);
 export const CLERK_API = "https://api.clerk.com/v1";
 
 export function die(message: string): never {
   console.error(`\nERROR: ${message}`);
-  Deno.exit(1);
+  process.exit(1);
 }
-
-export const npxName = () => (Deno.build.os === "windows" ? "npx.cmd" : "npx");
 
 /** CONVEX_URL from the environment, else from .env.local at the repo root, else undefined. */
 export function resolveConvexUrl(): string | undefined {
-  const fromEnv = Deno.env.get("CONVEX_URL");
+  const fromEnv = process.env.CONVEX_URL;
   if (fromEnv) return fromEnv;
   try {
-    const text = Deno.readTextFileSync(new URL(".env.local", ROOT));
+    const text = readFileSync(new URL(".env.local", ROOT), "utf8");
     const m = text.match(/^\s*(?:VITE_)?CONVEX_URL\s*=\s*["']?([^"'\s#]+)/m);
     return m?.[1];
   } catch {
@@ -45,13 +47,23 @@ export function parseCliJson(stdout: string): unknown {
   throw new Error("Could not find a JSON result in the Convex CLI output.");
 }
 
-/** Run `npx convex <args>` from the repo root. Returns stdout; throws with stderr on failure. */
+const execFileAsync = promisify(execFile);
+
+/**
+ * Run `npx convex <args>` from the repo root. Returns stdout; throws with stderr on failure.
+ * Runs the CLI's entry point with node directly: spawning npx.cmd on Windows needs a shell,
+ * and a shell would mangle the JSON argument convexRun passes.
+ */
 export async function runConvexCli(args: string[], prod: boolean): Promise<string> {
-  const full = ["convex", ...args, ...(prod && args[0] === "run" ? ["--prod"] : []), ...(prod && args[0] === "import" ? ["--prod"] : [])];
-  const out = await new Deno.Command(npxName(), { args: full, cwd: REPO_DIR, stdout: "piped", stderr: "piped" }).output();
-  const dec = new TextDecoder();
-  if (!out.success) throw new Error(`npx convex ${args.slice(0, 2).join(" ")} failed:\n${dec.decode(out.stderr).trim()}`);
-  return dec.decode(out.stdout);
+  const full = [...args, ...(prod && (args[0] === "run" || args[0] === "import") ? ["--prod"] : [])];
+  const cli = fileURLToPath(new URL("node_modules/convex/bin/main.js", ROOT));
+  try {
+    const { stdout } = await execFileAsync(process.execPath, [cli, ...full], { cwd: REPO_DIR, maxBuffer: 64 * 1024 * 1024 });
+    return stdout;
+  } catch (e) {
+    const stderr = String((e as { stderr?: unknown }).stderr ?? (e as Error).message);
+    throw new Error(`npx convex ${args.slice(0, 2).join(" ")} failed:\n${stderr.trim()}`);
+  }
 }
 
 /** `npx convex run <fn> '<json>'`, parsed. */

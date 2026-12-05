@@ -2,7 +2,7 @@
 // file, loads it with the Convex CLI, applies it, and compares counts with the export.
 //
 //   $env:CLERK_SECRET_KEY = Read-Host -MaskInput "Clerk secret key"   # the instance users were imported into
-//   deno run --allow-net --allow-env --allow-read --allow-write --allow-run scripts/migrate/import-convex.ts [--dry-run] [--prod] [--allow-unowned]
+//   node scripts/migrate/import-convex.ts [--dry-run] [--prod] [--allow-unowned]
 //
 //   --dry-run         write .saferide/migration/staging.jsonl only; touch nothing
 //   --prod            run the Convex CLI against the production deployment
@@ -11,21 +11,27 @@
 // Expects a fresh Convex deployment (counts are totals per table). Afterwards run
 //   npx convex run migrations:clearStaging     (from the repo root, add --prod if needed)
 // and delete .saferide/migration/ and .clerk/migrate/.
-import { parseArgs } from "jsr:@std/cli@1/parse-args";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { parseArgs } from "node:util";
 import { clerk, convexRun, die, REPO_DIR, runConvexCli } from "../convex-cli.ts";
 import { type ExpectedCounts, type SupabaseExport, toJsonl, transform } from "./transform.ts";
 
-const args = parseArgs(Deno.args, { boolean: ["dry-run", "prod", "allow-unowned"] });
+const { values: args } = parseArgs({
+  args: process.argv.slice(2),
+  options: { "dry-run": { type: "boolean" }, prod: { type: "boolean" }, "allow-unowned": { type: "boolean" } },
+  allowPositionals: true,
+  strict: true,
+});
 const prod = args.prod === true;
 const dir = new URL("../../.saferide/migration/", import.meta.url);
-const abs = (u: URL) => decodeURIComponent(u.pathname).replace(/^\/(\w:)/, "$1");
 
 let exp: SupabaseExport;
-try { exp = JSON.parse(Deno.readTextFileSync(new URL("supabase-export.json", dir))); } catch {
+try { exp = JSON.parse(readFileSync(new URL("supabase-export.json", dir), "utf8")); } catch {
   die("Could not read .saferide/migration/supabase-export.json. Run scripts/migrate/export-supabase.ts first.");
 }
 
-const secret = Deno.env.get("CLERK_SECRET_KEY");
+const secret = process.env.CLERK_SECRET_KEY;
 if (!secret) die('Set CLERK_SECRET_KEY first.\n  PowerShell: $env:CLERK_SECRET_KEY = Read-Host -MaskInput "Clerk secret key"');
 
 // Supabase uuid -> Clerk user id, via external_id (set by `clerk migrate import --source supabase`).
@@ -45,21 +51,21 @@ if (result.unmappedOwners.length > 0 && !args["allow-unowned"]) {
     console.error(`  ${id}  ${u?.email ?? "(unknown email)"}${u && (!u.email_confirmed || !u.has_password) ? "  (not moved: unconfirmed or passwordless)" : ""}`);
   }
   console.error("\nImport them into Clerk first, or re-run with --allow-unowned to import their devices without an owner.");
-  Deno.exit(1);
+  process.exit(1);
 }
 if (result.unownedDeviceIds.length) console.log(`${result.unownedDeviceIds.length} device(s) will import UNOWNED (--allow-unowned).`);
 
-Deno.mkdirSync(dir, { recursive: true });
+mkdirSync(dir, { recursive: true });
 const stagingFile = new URL("staging.jsonl", dir);
-Deno.writeTextFileSync(stagingFile, toJsonl(result.rows));
+writeFileSync(stagingFile, toJsonl(result.rows));
 console.log(`Wrote ${result.rows.length} staging rows to .saferide/migration/staging.jsonl`);
 if (args["dry-run"]) {
   console.log("Dry run: nothing sent to Convex.");
-  Deno.exit(0);
+  process.exit(0);
 }
 
 console.log("\nLoading staging table...");
-await runConvexCli(["import", "--table", "legacyImport", abs(stagingFile), "--append", "-y"], prod);
+await runConvexCli(["import", "--table", "legacyImport", fileURLToPath(stagingFile), "--append", "-y"], prod);
 console.log("Applying (scheduled in pages; waiting for the counts to settle)...");
 await convexRun("migrations:apply", {}, prod);
 
@@ -87,7 +93,7 @@ for (const k of keys) {
 }
 if (mismatch) {
   console.error("\nCounts do not match. apply is idempotent: investigate, then re-run `npx convex run migrations:apply '{}'` from the repo root.");
-  Deno.exit(1);
+  process.exit(1);
 }
 console.log(`\nAll counts match. Now, from ${REPO_DIR}${prod ? " (with --prod)" : ""}:`);
 console.log("  npx convex run migrations:clearStaging");

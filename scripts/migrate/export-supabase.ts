@@ -1,24 +1,24 @@
 // Read-only export of the SafeRide data from Supabase Postgres, for import-convex.ts.
 //
 //   $env:SUPABASE_DB_URL = Read-Host -MaskInput "Supabase Postgres connection string"
-//   deno run --allow-net --allow-env --allow-read --allow-write scripts/migrate/export-supabase.ts
+//   node scripts/migrate/export-supabase.ts
 //
 // Writes .saferide/migration/supabase-export.json (git-ignored; holds location data, delete it
 // after the migration). Everything runs in one READ ONLY transaction. Password hashes are NOT
 // exported: user accounts move with the Clerk CLI (see README.md). The connection string is
 // read from the environment only and never printed.
-import postgres from "npm:postgres@3";
+import { mkdirSync, writeFileSync } from "node:fs";
+import postgres from "postgres";
 import { type SupabaseExport, usersThatWillNotMove } from "./transform.ts";
 
-const url = Deno.env.get("SUPABASE_DB_URL");
+const url = process.env.SUPABASE_DB_URL;
 if (!url) {
   console.error('ERROR: set SUPABASE_DB_URL first.\n  PowerShell: $env:SUPABASE_DB_URL = Read-Host -MaskInput "connection string"');
-  Deno.exit(1);
+  process.exit(1);
 }
 const sql = postgres(url, { max: 1, onnotice: () => {}, connect_timeout: 20 });
 
 const iso = (d: unknown) => (d === null || d === undefined ? null : new Date(d as string | Date).toISOString());
-// deno-lint-ignore no-explicit-any
 type Row = Record<string, any>;
 const num = (x: unknown) => (x === null || x === undefined ? null : Number(x));
 
@@ -77,15 +77,15 @@ try {
 } catch (e) {
   // Never echo the connection string: report only the driver's message.
   console.error(`ERROR: export failed: ${(e as Error).message}`);
-  Deno.exit(1);
+  process.exit(1);
 } finally {
   await sql.end({ timeout: 5 });
 }
 
 const dir = new URL("../../.saferide/migration/", import.meta.url);
-Deno.mkdirSync(dir, { recursive: true });
+mkdirSync(dir, { recursive: true });
 const file = new URL("supabase-export.json", dir);
-Deno.writeTextFileSync(file, JSON.stringify(out, null, 2) + "\n");
+writeFileSync(file, JSON.stringify(out, null, 2) + "\n");
 
 console.log("Exported to .saferide/migration/supabase-export.json");
 const counts = {
