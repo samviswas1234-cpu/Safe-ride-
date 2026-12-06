@@ -1,0 +1,29 @@
+{
+  "name": "saferide-backend",
+  "private": true,
+  "version": "2.0.0",
+  "type": "module",
+  "scripts": {
+    "dev": "convex dev",
+    "deploy": "convex deploy",
+    "typecheck": "tsc -p convex --noEmit && tsc -p scripts",
+    "test": "vitest run",
+    "device:test": "node scripts/device-test.ts",
+    "device:token": "node scripts/issue-device-token.ts",
+    "account:setup": "node scripts/setup-account.ts"
+  },
+  "dependencies": {
+    "convex": "1.51.1"
+  },
+  "devDependencies": {
+    "@edge-runtime/vm": "5.0.0",
+    "@types/node": "24.19.4",
+    "convex-test": "0.0.75",
+    "postgres": "3.4.10",
+    "typescript": "7.0.2",
+    "vitest": "5.1.2"
+  },
+  "engines": {
+    "node": ">=24"
+  }
+}

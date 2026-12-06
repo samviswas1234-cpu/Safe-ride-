@@ -1,0 +1,213 @@
+// Wire format for the SafeRide ESP32 firmware (docs/ARCHITECTURE.md section 3.3).
+// The device writes one JSON object per line, at SERIAL_BAUD_RATE.
+
+export const SERIAL_BAUD_RATE = 115200;
+
+/** Host command that cancels an active crash alert on the device. */
+export const CANCEL_COMMAND = "cancel()\n";
+
+/** Longest accepted line in characters, excluding the line terminator. */
+export const MAX_LINE_LENGTH = 512;
+
+interface MessageBase {
+  /** Device name, e.g. "SafeRide-ESP32". Null when the firmware omits it. */
+  device: string | null;
+  /** Firmware version, e.g. "2.0.0". Null when the firmware omits it. */
+  fw: string | null;
+}
+
+/**
+ * "boot" and "no_gps_data" are the original statuses. The ESP32 firmware (2.0.0+) adds the
+ * cloud uploader's: wifi_connected, wifi_lost, upload_dropped and auth_failed (these two may
+ * carry an "http" field that this parser ignores), event_expired and event_queue_full.
+ */
+export const STATUS_VALUES = [
+  "boot",
+  "no_gps_data",
+  "wifi_connected",
+  "wifi_lost",
+  "upload_dropped",
+  "auth_failed",
+  "event_expired",
+  "event_queue_full",
+] as const;
+export type StatusValue = (typeof STATUS_VALUES)[number];
+
+export interface StatusMessage extends MessageBase {
+  type: "status";
+  status: StatusValue;
+}
+
+/** GPS sentence carrying a position. Unavailable numbers are null. */
+export interface GpsFixMessage extends MessageBase {
+  type: "gps";
+  fix: true;
+  lat: number;
+  lon: number;
+  speed_kmph: number | null;
+  satellites: number | null;
+  /** Satellites in view (firmware 1.2.0+). Null on older firmware. */
+  sats_view: number | null;
+  hdop: number | null;
+  age_ms: number | null;
+  /** True when the firmware says this reading is simulated, not from the GPS module. */
+  sim: boolean;
+}
+
+/** GPS sentence without a position. lat, lon and speed_kmph are absent. */
+export interface GpsNoFixMessage extends MessageBase {
+  type: "gps";
+  fix: false;
+  satellites: number | null;
+  sats_view: number | null;
+  hdop: number | null;
+  age_ms: number | null;
+  sim: boolean;
+}
+
+export type GpsTelemetry = GpsFixMessage | GpsNoFixMessage;
+
+/** "request" is the reply to a host status() command (firmware 1.2.0+). */
+export type DiagEvent = "boot" | "periodic" | "oled_lost" | "oled_recovered" | "request";
+
+/** Diagnostics from firmware 1.1.0+. Not a reading: never forwarded to the backend. */
+export interface DiagMessage extends MessageBase {
+  type: "diag";
+  event: DiagEvent;
+  oled: "ok" | "missing";
+  /** Bytes received from the GPS since boot. */
+  gps_chars: number;
+  /** NMEA sentences with a valid checksum. */
+  gps_ok: number;
+  /** NMEA sentences that failed the checksum. */
+  gps_bad: number;
+  uptime_s: number;
+  free_ram: number;
+  /** Wire.endTransmission() code (2..5) when the OLED is missing; otherwise null. */
+  i2c_err: number | null;
+  /** Impact sensor state (firmware 1.2.0+). Null on older firmware. */
+  imu: "ok" | "none" | null;
+  /** Wi-Fi state (ESP32 firmware 2.0.0+). Null on older firmware. */
+  wifi: "off" | "connecting" | "connected" | null;
+  /** Signal strength in dBm (negative) while connected; null otherwise. */
+  rssi: number | null;
+  /** Cloud uploader state (2.0.0+). Null on older firmware. */
+  cloud: "off" | "ready" | "auth_failed" | "error" | null;
+  /** Successful / failed upload attempts since boot (2.0.0+). */
+  uploads_ok: number | null;
+  uploads_failed: number | null;
+  /** HTTP status of the last upload that got a reply; null if none yet. */
+  last_http: number | null;
+}
+
+export type CrashSource = "gps_decel" | "impact" | "simulated";
+
+/** The device detected (or simulated) a possible crash. */
+export interface CrashEventMessage extends MessageBase {
+  type: "event";
+  event: "crash";
+  /** Per-boot counter, 0..65535. Pairs a crash with its crash_cancelled. */
+  id: number;
+  source: CrashSource;
+  speed_before: number | null;
+  speed_after: number | null;
+  peak_g: number | null;
+  lat: number | null;
+  lon: number | null;
+}
+
+/** The rider (or a host command) cancelled the crash with this id. */
+export interface CrashCancelledMessage extends MessageBase {
+  type: "event";
+  event: "crash_cancelled";
+  id: number;
+}
+
+export type EventMessage = CrashEventMessage | CrashCancelledMessage;
+
+/** Reply to a host command. */
+export interface AckMessage extends MessageBase {
+  type: "ack";
+  cmd: string;
+  ok: boolean;
+  error: string | null;
+  info: string | null;
+}
+
+/**
+ * Reply to the config command (ESP32 firmware 2.0.0+): the saved cloud settings. The Wi-Fi
+ * password and the upload token are never sent; only whether they are set.
+ */
+export interface ConfigMessage extends MessageBase {
+  type: "config";
+  ssid: string;
+  url: string;
+  /** Cloud telemetry interval in seconds (10..3600, default 30). */
+  interval: number;
+  cloud: "on" | "off";
+  token_set: boolean;
+  pass_set: boolean;
+}
+
+export type Telemetry = StatusMessage | GpsTelemetry | DiagMessage | EventMessage | AckMessage | ConfigMessage;
+
+/**
+ * Splits a stream of decoded text into complete lines.
+ *
+ * - Feed chunks with push(); chunks may end mid-line.
+ * - Lines end at "\n"; a trailing "\r" is removed.
+ * - A line longer than maxLength is discarded in full, and everything up to
+ *   the next "\n" is ignored, so a runaway line cannot grow memory.
+ */
+export class LineSplitter {
+  private readonly maxLength: number;
+  private pending = "";
+  private overflowed = false;
+
+  constructor(maxLength: number = MAX_LINE_LENGTH) {
+    this.maxLength = maxLength;
+  }
+
+  /** Feed a decoded chunk. Returns every line completed by this chunk. */
+  push(chunk: string): string[] {
+    const lines: string[] = [];
+    let rest = chunk;
+    let nl = rest.indexOf("\n");
+    while (nl !== -1) {
+      this.append(rest.slice(0, nl));
+      const line = this.takeLine();
+      if (line !== null) lines.push(line);
+      rest = rest.slice(nl + 1);
+      nl = rest.indexOf("\n");
+    }
+    this.append(rest);
+    return lines;
+  }
+
+  /** Drop any partial line, e.g. after a disconnect. */
+  reset(): void {
+    this.pending = "";
+    this.overflowed = false;
+  }
+
+  private append(part: string): void {
+    if (this.overflowed) return;
+    // +1 allows for a trailing "\r" that takeLine() strips.
+    if (this.pending.length + part.length > this.maxLength + 1) {
+      this.pending = "";
+      this.overflowed = true;
+      return;
+    }
+    this.pending += part;
+  }
+
+  private takeLine(): string | null {
+    const wasOverflowed = this.overflowed;
+    let line = this.pending;
+    this.pending = "";
+    this.overflowed = false;
+    if (wasOverflowed) return null;
+    if (line.endsWith("\r")) line = line.slice(0, -1);
+    return line.length > this.maxLength ? null : line;
+  }
+}
