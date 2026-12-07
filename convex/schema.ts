@@ -77,6 +77,9 @@ export default defineSchema({
     speedAfter: v.optional(v.number()),
     peakG: v.optional(v.number()),
     cancelledAt: v.optional(v.number()),
+    // Set on real crashes that were queued for an alert; the per-device alert cap counts these
+    // (lib/report.ts), so crashes that were stored but not alerted do not use it up.
+    alertScheduled: v.optional(v.boolean()),
     createdAt: v.number(),
     legacyId: v.optional(v.string()),
   })
@@ -120,6 +123,10 @@ export default defineSchema({
     unsubscribeToken: v.string(),
     createdAt: v.number(),
     confirmedAt: v.optional(v.number()),
+    // Result of the last confirmation email (alertsSend.sendEmailConfirmation), so the owner can
+    // see a failed send and resend it. confirmError is unset after a successful send.
+    confirmSentAt: v.optional(v.number()),
+    confirmError: v.optional(v.string()),
   })
     .index("by_device", ["deviceId"])
     .index("by_link_hash", ["linkHash"])
@@ -142,6 +149,20 @@ export default defineSchema({
   })
     .index("by_event", ["eventId"])
     .index("by_device_at", ["deviceId", "at"]),
+
+  // The owner's emergency medical profile. It belongs to the account, not to a device, so it
+  // survives releasing or replacing a device. Included in crash and SOS alerts only.
+  riderProfiles: defineTable({
+    ownerId: v.string(),
+    fullName: v.optional(v.string()),
+    bloodGroup: v.optional(v.string()),
+    allergies: v.optional(v.string()),
+    conditions: v.optional(v.string()),
+    medications: v.optional(v.string()),
+    emergencyNotes: v.optional(v.string()),
+    dateOfBirth: v.optional(v.string()),
+    updatedAt: v.number(),
+  }).index("by_owner", ["ownerId"]),
 
   // Failed pairing attempts, for rate limiting.
   pairingAttempts: defineTable({ ownerId: v.string(), attemptedAt: v.number() }).index("by_owner_time", [

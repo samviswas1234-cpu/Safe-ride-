@@ -76,6 +76,25 @@ export const pruneAttempts = internalMutation({
 });
 
 /**
+ * Delete upload tokens revoked more than 30 days ago. A revoked token is refused the same way
+ * as an unknown one, so the row only needs to stay long enough to be of use in an investigation.
+ * Bounded per run; reschedules itself while more remain. The table is tiny, so a filtered scan
+ * is fine.
+ */
+export const pruneTokens = internalMutation({
+  args: {},
+  handler: async (ctx): Promise<{ deleted: number }> => {
+    const cutoff = Date.now() - 30 * DAY_MS;
+    const stale = await ctx.db.query("deviceTokens")
+      .filter((q) => q.and(q.neq(q.field("revokedAt"), undefined), q.lt(q.field("revokedAt"), cutoff)))
+      .take(DELETE_BUDGET);
+    for (const row of stale) await ctx.db.delete(row._id);
+    if (stale.length >= DELETE_BUDGET) await ctx.scheduler.runAfter(0, internal.crons.pruneTokens, {});
+    return { deleted: stale.length };
+  },
+});
+
+/**
  * Delete expired contact invitations, invitation counters older than a day, and alert
  * delivery records older than 90 days. Bounded per run; reschedules itself while more remain.
  */
@@ -142,4 +161,5 @@ const crons = cronJobs();
 crons.daily("prune history", { hourUTC: 3, minuteUTC: 0 }, internal.crons.pruneHistory, {});
 crons.hourly("prune attempts and claim codes", { minuteUTC: 17 }, internal.crons.pruneAttempts, {});
 crons.hourly("prune alert invitations and logs", { minuteUTC: 41 }, internal.crons.pruneAlerts, {});
+crons.daily("prune revoked upload tokens", { hourUTC: 3, minuteUTC: 30 }, internal.crons.pruneTokens, {});
 export default crons;

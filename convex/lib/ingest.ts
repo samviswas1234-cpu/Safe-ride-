@@ -75,5 +75,5 @@ export async function ingestForOwner(
     for (const row of old) await ctx.db.delete(row._id);
   }
 
-  return { success: true as const, received_at: new Date(now).toISOString(), fix: t.fix, stored_history: storedHistory };
+  return { success: true as const, received_at: now, fix: t.fix, stored_history: storedHistory };
 }

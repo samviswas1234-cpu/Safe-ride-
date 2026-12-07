@@ -23,11 +23,21 @@ export const telemetry = internalMutation({
   },
 });
 
+/** A device may post events at most this often (the firmware retries a refused event later). */
+export const MIN_EVENT_INTERVAL_MS = 1000;
+
 export const event = internalMutation({
   args: { tokenHash: v.string(), event: v.optional(v.any()) },
   handler: async (ctx, args) => {
     const found = await deviceForToken(ctx, args.tokenHash);
     if ("success" in found) return found;
+    // Same idea as telemetry, using what the device last did: the newest event row, counting
+    // its cancel time too. A refused event is retried by the firmware, so nothing is lost.
+    const last = await ctx.db.query("emergencyEvents")
+      .withIndex("by_device_created", (q) => q.eq("deviceId", found.device._id)).order("desc").first();
+    if (last && Date.now() - Math.max(last.createdAt, last.cancelledAt ?? 0) < MIN_EVENT_INTERVAL_MS) {
+      return fail("Too many requests.");
+    }
     return await reportForOwner(ctx, found.ownerId, { deviceId: found.device._id, event: args.event });
   },
 });

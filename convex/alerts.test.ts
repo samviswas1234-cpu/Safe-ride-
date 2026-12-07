@@ -453,3 +453,291 @@ describe("cleanup cron", () => {
     expect(await t.run((ctx) => ctx.db.query("alertInvites").collect())).toHaveLength(0);
   });
 });
+
+describe("medical info in alerts", () => {
+  const PROFILE = {
+    fullName: "Ravi Kumar", bloodGroup: "O+", allergies: "Penicillin <b>&</b>", conditions: "", medications: "Insulin",
+    emergencyNotes: "Diabetic.\nCall my wife first.",
+  };
+  const save = () => alice().mutation(api.profile.save, PROFILE);
+  const crashAndSend = async () => {
+    await report(CRASH);
+    vi.advanceTimersByTime(ALERT_DELAY_MS);
+    await runScheduled();
+  };
+
+  test("a crash alert carries the non-empty fields: plain for Telegram, escaped for email", async () => {
+    await save();
+    await seedActive("email", 1);
+    await seedActive("telegram", 2);
+    await crashAndSend();
+    const tg = telegrams()[0].body.text as string;
+    expect(tg).toContain("Medical info");
+    expect(tg).toContain("Name: Ravi Kumar");
+    expect(tg).toContain("Blood group: O+");
+    expect(tg).toContain("Allergies: Penicillin <b>&</b>"); // plain text, as typed
+    expect(tg).toContain("Medications: Insulin");
+    expect(tg).toContain("Notes: Diabetic.; Call my wife first.");
+    expect(tg).not.toContain("Conditions"); // empty, so left out
+    expect(tg.indexOf("Medical info")).toBeGreaterThan(tg.indexOf("maps.google.com"));
+
+    const mail = emails()[0].body;
+    expect(mail.text).toContain("Blood group: O+");
+    expect(mail.html).toContain("Allergies: Penicillin &lt;b&gt;&amp;&lt;/b&gt;");
+    expect(mail.html).not.toContain("<b>&</b>");
+    expect(mail.html).toContain("Medical info (shared by the rider for emergencies):<br>Name: Ravi Kumar<br>Blood group: O+");
+  });
+
+  test("an SOS carries it too", async () => {
+    await save();
+    await seedActive("telegram");
+    await alice().mutation(api.events.sos, { deviceId: D1, latitude: 9.2, longitude: 77.6 });
+    await runScheduled();
+    expect(telegrams()[0].body.text).toContain("Blood group: O+");
+  });
+
+  test("no profile, or an empty one, adds no section", async () => {
+    await seedActive("telegram");
+    await crashAndSend();
+    expect(telegrams()[0].body.text).not.toContain("Medical info");
+    await alice().mutation(api.profile.save, { dateOfBirth: "1990-01-02" }); // not sent in alerts
+    await report({ ...CRASH, id: 8 });
+    vi.advanceTimersByTime(ALERT_DELAY_MS);
+    await runScheduled();
+    expect(telegrams()[1].body.text).not.toContain("Medical info");
+    expect(telegrams()[1].body.text).not.toContain("1990");
+  });
+
+  test("tests and all-clears never carry it (payload and message)", async () => {
+    await save();
+    await seedActive("telegram");
+    const payloadFor = async (kind: "test" | "cancelled", eventId?: Id<"emergencyEvents">) => {
+      const p = await t.query(internal.alerts.alertPayload, { deviceId: D1, kind, eventId });
+      if ("skip" in p) throw new Error(p.skip);
+      return p.info;
+    };
+    expect((await payloadFor("test")).medical).toBeNull();
+    // A crash that really was alerted, then cancelled: the all-clear has no medical info.
+    const { event_id } = await report(CRASH) as unknown as { event_id: Id<"emergencyEvents"> };
+    vi.advanceTimersByTime(ALERT_DELAY_MS);
+    await runScheduled();
+    await report(CANCEL);
+    expect((await payloadFor("cancelled", event_id)).medical).toBeNull();
+    await runScheduled();
+    const texts = telegrams().map((m) => m.body.text as string);
+    expect(texts).toHaveLength(2);
+    expect(texts[0]).toContain("Medical info");
+    expect(texts[1]).not.toContain("Medical info");
+    await alice().mutation(api.alerts.sendTest, { deviceId: D1 });
+    await runScheduled();
+    expect(telegrams()[2].body.text).toContain("This is a test");
+    expect(telegrams()[2].body.text).not.toContain("Medical info");
+
+    // The message function ignores a profile on the wrong kinds even if one is passed in.
+    const medical = { fullName: "X", bloodGroup: "A+" };
+    const base = { deviceName: "Bike", at: 0, latitude: null, longitude: null, positionSource: null, positionAgeMs: null, speedBefore: null, speedAfter: null, peakG: null, medical } as const;
+    for (const kind of ["test", "cancelled"] as const) {
+      expect(alertMessage({ ...base, kind }).lines.join("\n")).not.toContain("Medical info");
+    }
+    expect(alertMessage({ ...base, kind: "crash" }).lines.join("\n")).toContain("Blood group: A+");
+    expect(alertMessage({ ...base, kind: "sos" }).lines.join("\n")).toContain("Name: X");
+    expect(alertMessage({ ...base, kind: "crash", medical: {} }).lines.join("\n")).not.toContain("Medical info");
+  });
+
+  test("the profile belongs to the owner: releasing a device keeps it", async () => {
+    await save();
+    await alice().mutation(api.devices.release, { deviceId: D1 });
+    expect(await alice().query(api.profile.get, {})).toMatchObject({ blood_group: "O+" });
+  });
+});
+
+describe("all-clear recipients", () => {
+  test("only contacts that got the crash alert hear that it was cancelled", async () => {
+    await seedActive("telegram", 1);
+    await report(CRASH);
+    vi.advanceTimersByTime(ALERT_DELAY_MS);
+    await runScheduled();
+    expect(telegrams().map((m) => m.body.chat_id)).toEqual(["1001"]);
+    // Joined after the alert went out: never told about the crash, so not about its cancel.
+    await seedActive("telegram", 2);
+    await seedActive("email", 3);
+    await report(CANCEL);
+    await runScheduled();
+    expect(telegrams().map((m) => m.body.chat_id)).toEqual(["1001", "1001"]);
+    expect(emails()).toHaveLength(0);
+  });
+
+  test("a contact whose crash alert failed gets no all-clear", async () => {
+    await seedActive("email", 1);
+    await seedActive("telegram", 2);
+    await report(CRASH);
+    // Email works, Telegram fails.
+    vi.mocked(fetch).mockImplementation(async (url: any, init: any) => {
+      sent.push({ url: String(url), body: JSON.parse(String(init.body)) });
+      return String(url).includes("telegram") ? new Response("nope", { status: 500 }) : new Response("{}", { status: 200 });
+    });
+    vi.advanceTimersByTime(ALERT_DELAY_MS);
+    await runScheduled();
+    await report(CANCEL);
+    await runScheduled();
+    expect(emails()).toHaveLength(2); // alert + all-clear
+    expect(telegrams()).toHaveLength(1); // the failed alert only
+  });
+
+  test("a contact already sent the all-clear is left out of a second run", async () => {
+    await seedActive("telegram");
+    const { event_id } = await report(CRASH) as unknown as { event_id: Id<"emergencyEvents"> };
+    vi.advanceTimersByTime(ALERT_DELAY_MS);
+    await runScheduled();
+    await report(CANCEL);
+    await runScheduled();
+    expect(telegrams()).toHaveLength(2);
+    const again = await t.action(internal.alertsSend.deliver, { deviceId: D1, eventId: event_id, kind: "cancelled" });
+    expect(again).toEqual({ sent: 0, skipped: "no recipients" });
+  });
+});
+
+describe("confirmation failures and resend", () => {
+  const contactsOf = () => alice().query(api.alerts.contacts, { deviceId: D1 });
+  const resend = (contactId: string) => alice().mutation(api.alerts.resendConfirmation, { deviceId: D1, contactId });
+  const addEmail = async (email = "mum@example.com") =>
+    ((await alice().mutation(api.alerts.addEmailContact, { deviceId: D1, email })) as { contact_id: string }).contact_id;
+
+  test("a failed confirmation email is recorded and shown, then cleared by a good resend", async () => {
+    fetchStatus = 500;
+    const id = await addEmail();
+    await runScheduled();
+    let [c] = await contactsOf();
+    expect(c).toMatchObject({ status: "pending" });
+    expect(c.confirm_error).toContain("Resend 500");
+
+    fetchStatus = 200;
+    const oldCode = /code=([0-9a-f]{32})/.exec(emails()[0].body.text)![1];
+    expect(await resend(id)).toEqual({ success: true, channel: "email" });
+    await runScheduled();
+    [c] = await contactsOf();
+    expect(c.confirm_error).toBeNull();
+    expect(emails()).toHaveLength(2);
+    expect(emails()[1].body.to).toEqual(["mum@example.com"]);
+    const newCode = /code=([0-9a-f]{32})/.exec(emails()[1].body.text)![1];
+    expect(newCode).not.toBe(oldCode);
+    // The old link is dead; the new one confirms.
+    expect((await post("/alerts/confirm", `code=${oldCode}`)).status).toBe(400);
+    expect((await post("/alerts/confirm", `code=${newCode}`)).status).toBe(200);
+    expect((await contactsOf())[0]).toMatchObject({ status: "active", confirm_error: null });
+  });
+
+  test("a missing email service is shown too; a successful send leaves confirm_error null", async () => {
+    vi.stubEnv("RESEND_API_KEY", "");
+    await addEmail("a@example.com");
+    await runScheduled();
+    expect((await contactsOf())[0].confirm_error).toContain("RESEND_API_KEY");
+    vi.stubEnv("RESEND_API_KEY", "re_test_key");
+    await addEmail("b@example.com");
+    await runScheduled();
+    const rows = await contactsOf();
+    expect(rows.find((c) => c.email === "b@example.com")!.confirm_error).toBeNull();
+  });
+
+  test("resend for a Telegram contact returns a new link, and only the new one works", async () => {
+    const r = await alice().mutation(api.alerts.addTelegramContact, { deviceId: D1 }) as { contact_id: string; link: string };
+    const first = r.link.split("start=")[1];
+    const again = await resend(r.contact_id) as { success: true; channel: string; link: string };
+    expect(again).toMatchObject({ success: true, channel: "telegram" });
+    expect(again.link).toMatch(/^https:\/\/t\.me\/SafeRideAlertsBot\?start=[0-9a-f]{32}$/);
+    const second = again.link.split("start=")[1];
+    expect(second).not.toBe(first);
+    expect(await emails()).toHaveLength(0); // no email for Telegram contacts
+    expect((await contactsOf())[0].confirm_error).toBeNull();
+    await telegramUpdate(`/start ${first}`, 777);
+    expect((await contactRows())[0].status).toBe("pending");
+    await telegramUpdate(`/start ${second}`, 777);
+    expect((await contactRows())[0].status).toBe("active");
+  });
+
+  test("refused for an active contact, an unknown contact and another owner", async () => {
+    const active = await seedActive("email");
+    expect(await errOf(resend(active))).toBe("This contact is already confirmed.");
+    expect(await errOf(resend("garbage"))).toBe("Contact not found.");
+    const id = await addEmail();
+    expect(await errOf(bob().mutation(api.alerts.resendConfirmation, { deviceId: D1, contactId: id }))).toBe("Contact not found.");
+    expect(await errOf(t.mutation(api.alerts.resendConfirmation, { deviceId: D1, contactId: id }))).toBe("Sign in first.");
+    // A contact of one device cannot be resent through another device id.
+    const D2 = await seedDevice(t, { deviceCode: "SR-2", ownerId: "user_alice" });
+    expect(await errOf(alice().mutation(api.alerts.resendConfirmation, { deviceId: D2, contactId: id }))).toBe("Contact not found.");
+  });
+
+  test("resends share the daily invitation limit", async () => {
+    const id = await addEmail();
+    await t.run(async (ctx) => {
+      for (let i = 0; i < 9; i++) await ctx.db.insert("alertInvites", { ownerId: "user_alice", at: Date.now() });
+    });
+    expect(await errOf(resend(id))).toBe("Too many invites. Try again later.");
+    await runScheduled();
+    expect(emails()).toHaveLength(1); // only the original invitation was sent
+    vi.advanceTimersByTime(25 * 3600_000);
+    expect((await resend(id)).success).toBe(true);
+  });
+
+  test("a resend after the link expired revives the invitation", async () => {
+    const id = await addEmail();
+    vi.advanceTimersByTime(49 * 3600_000);
+    expect((await resend(id)).success).toBe(true);
+    const [c] = await contactsOf();
+    expect(c.link_expires_at).toBeGreaterThan(Date.now());
+  });
+});
+
+describe("crash alert cap", () => {
+  const crash = (id: number) => report({ ...CRASH, id }) as Promise<{ success: true; event_id: string; alert_suppressed?: true; duplicate?: true }>;
+  const scheduled = async () => (await t.run((ctx) => ctx.db.system.query("_scheduled_functions").collect())).length;
+
+  test("the fourth crash in ten minutes is stored but not alerted, and says so", async () => {
+    await seedActive("email");
+    for (const id of [1, 2, 3]) expect((await crash(id)).alert_suppressed).toBeUndefined();
+    const fourth = await crash(4);
+    expect(fourth).toMatchObject({ success: true, alert_suppressed: true });
+    expect(await scheduled()).toBe(3);
+    const rows = await t.run((ctx) => ctx.db.query("emergencyEvents").collect());
+    expect(rows).toHaveLength(4);
+    expect(rows.find((e) => e._id === fourth.event_id)).toMatchObject({ eventStatus: "detected" });
+    vi.advanceTimersByTime(ALERT_DELAY_MS);
+    await runScheduled();
+    expect(emails()).toHaveLength(3);
+    // Ten minutes after the first, alerts work again.
+    vi.advanceTimersByTime(10 * 60_000);
+    expect((await crash(5)).alert_suppressed).toBeUndefined();
+  });
+
+  test("the same crash arriving twice (Wi-Fi and phone) counts once", async () => {
+    await seedActive("email");
+    expect(await crash(1)).toMatchObject({ success: true });
+    expect(await crash(1)).toMatchObject({ success: true, duplicate: true });
+    expect(await crash(2)).toMatchObject({ success: true });
+    expect(await crash(2)).toMatchObject({ success: true, duplicate: true });
+    // Two crashes so far, so the third is still alerted. Counting repeats would suppress it.
+    expect((await crash(3)).alert_suppressed).toBeUndefined();
+    expect((await crash(4)).alert_suppressed).toBe(true);
+    expect(await scheduled()).toBe(3);
+  });
+
+  test("cancelled crashes count; simulated crashes and crashes with no contacts do not", async () => {
+    for (const id of [1, 2, 3]) await crash(id); // no contacts: stored, nothing scheduled, nothing counted
+    for (const id of [11, 12, 13, 14]) await report({ ...CRASH, id, source: "simulated" });
+    await seedActive("email");
+    expect((await crash(21)).alert_suppressed).toBeUndefined();
+    await report({ ...CANCEL, id: 21 });
+    expect((await crash(22)).alert_suppressed).toBeUndefined();
+    expect((await crash(23)).alert_suppressed).toBeUndefined();
+    expect((await crash(24)).alert_suppressed).toBe(true); // the cancelled one used a slot
+  });
+
+  test("the cap is per device", async () => {
+    const D2 = await seedDevice(t, { deviceCode: "SR-2", ownerId: "user_alice" });
+    await seedActive("email", 1, D1);
+    await seedActive("email", 2, D2);
+    for (const id of [1, 2, 3, 4]) await crash(id);
+    const other = await alice().mutation(api.events.report, { deviceId: D2, event: { ...CRASH, id: 1 } }) as { alert_suppressed?: true };
+    expect(other.alert_suppressed).toBeUndefined();
+  });
+});

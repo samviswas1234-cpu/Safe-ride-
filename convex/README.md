@@ -3,16 +3,17 @@
 The backend for device pairing, telemetry and crash events. Data arrives in two ways:
 
 - **From the ESP32 directly.** It posts over HTTPS to the endpoints in `http.ts`, using a per-device upload token.
-- **From the signed-in dashboard.** It reads the device over Web Serial and calls `telemetry.ingest` and `events.report`.
+- **From the signed-in phone app.** It talks to the device over Bluetooth and forwards what it reads with `telemetry.ingest` and `events.report`.
 
-Both paths run the same validation and storage code. The dashboard (in the frontend repo) reads everything through the live queries below.
+Both paths run the same validation and storage code. The app reads everything through the live queries below.
 
 ## What lives here
 
 | File | Contents |
 | --- | --- |
-| `schema.ts` | Tables: `devices`, `deviceStatus`, `gpsReadings`, `emergencyEvents`, `claimCodes`, `deviceTokens`, `alertContacts`, `alertInvites`, `alertDeliveries`, `pairingAttempts`, `legacyImport` |
-| `alerts.ts` | Emergency contacts and crash alerts: `contacts`, `addEmailContact`, `addTelegramContact`, `removeContact`, `sendTest`, `deliveries` |
+| `schema.ts` | Tables: `devices`, `deviceStatus`, `gpsReadings`, `emergencyEvents`, `claimCodes`, `deviceTokens`, `alertContacts`, `alertInvites`, `alertDeliveries`, `riderProfiles`, `pairingAttempts`, `legacyImport` |
+| `alerts.ts` | Emergency contacts and crash alerts: `contacts`, `addEmailContact`, `addTelegramContact`, `resendConfirmation`, `removeContact`, `sendTest`, `deliveries` |
+| `profile.ts` | The rider's emergency medical profile: `get`, `save` |
 | `alertsSend.ts` | Internal actions that send email (Resend) and Telegram messages |
 | `devices.ts` | `list`, `mine`, `status`, `claim`, `release`, `updateSettings`, `issueUploadToken`, `revokeUploadTokens`, `linkChallenge`, `verifyLink` |
 | `http.ts` | Device upload endpoints, the email confirm/unsubscribe pages, and the Telegram webhook |
@@ -20,9 +21,9 @@ Both paths run the same validation and storage code. The dashboard (in the front
 | `telemetry.ts` | `ingest`, `history` |
 | `events.ts` | `report`, `recent` |
 | `admin.ts` | Internal functions for the project owner (create devices, issue pairing codes and upload tokens) |
-| `crons.ts` | Daily history prune, hourly cleanup of pairing attempts and old codes |
+| `crons.ts` | Daily history prune, hourly cleanup of pairing attempts, old codes and alert records, daily cleanup of old revoked tokens |
 | `migrations.ts` | One-off import of the old Supabase data (see `scripts/migrate/README.md`) |
-| `lib/` | Shared logic: validation, hashing, claim, ingest, report, device tokens |
+| `lib/` | Shared logic: validation, hashing, claim, ingest, report, device tokens, profile |
 | `auth.config.ts` | Tells Convex to trust Clerk-issued tokens |
 | `*.test.ts` | Tests (convex-test + vitest) |
 
@@ -41,7 +42,7 @@ Users live in Clerk. A device owner is the Clerk user id.
    npx convex env set CLERK_JWT_ISSUER_DOMAIN https://<your-app>.clerk.accounts.dev
    ```
 4. Add `CONVEX_SITE_URL` (the deployment's `https://<name>.convex.site` address, shown in the Convex dashboard) to `.env.local`. The ESP32 provisioning script reads it from there. Never commit `.env.local`.
-5. The frontend repo needs the deployment URL and the Clerk publishable key. Its own README covers that.
+5. The mobile app needs the deployment URL and the Clerk publishable key. Its own README covers that.
 
 Clerk's development instance allows up to 100 users and shows a "Development mode" badge. A production instance needs a domain you own.
 
@@ -54,7 +55,17 @@ npx convex run admin:createDevice '{"deviceCode":"SR-DEMO-001","displayName":"Sa
 npx convex run admin:issueClaimCode '{"deviceCode":"SR-DEMO-001"}'
 ```
 
-`issueClaimCode` prints the 32-character code once. Only its SHA-256 hash is stored. The code is single use and expires after 7 days. Pass `"ttlMinutes"` to change that. It refuses devices that are already linked or inactive. Never commit codes.
+`issueClaimCode` prints the 32-character code once. Only its SHA-256 hash is stored. The code is single use and expires after 7 days. Pass `"ttlMinutes"` to change that; it is kept between 5 minutes and 30 days (43200). Issuing a code deletes the device's earlier unused codes, so only the newest works. It refuses devices that are already linked or inactive. Never commit codes.
+
+### Pairing labels (QR codes)
+
+To print a label for a box, run this from the repo root (add `--prod` for production):
+
+```
+node scripts/issue-pairing-label.ts SR-DEMO-001 "SafeRide classroom prototype"
+```
+
+It creates the device if needed (letters, digits and dashes, at most 32 characters), issues a pairing code valid for 30 days, prints the code and the link `saferide://pair?d=<deviceCode>&c=<code>`, and writes a QR code of that link to `.saferide/labels/<deviceCode>.svg`. The app scans it to pair. `.saferide/` is git-ignored: the code lets whoever holds it claim the device, so treat the label file like a password. Running it again replaces the earlier unused code, so an old label stops working.
 
 Other admin functions: `admin:setDeviceActive '{"deviceCode":"...","isActive":false}'` and `admin:releaseDevice '{"deviceCode":"..."}'`. `releaseDevice` does what the owner's `devices.release` does (see below): it unlinks the device so it can be paired again and wipes what the old owner left on it.
 
@@ -67,7 +78,7 @@ npx convex run admin:issueDeviceToken '{"deviceCode":"SR-DEMO-001"}'
 npx convex run admin:revokeDeviceTokens '{"deviceCode":"SR-DEMO-001"}'
 ```
 
-`scripts/provision-esp32.ps1` issues a token and writes it to the device over USB without printing it. Owners can do the same from the dashboard with `devices.issueUploadToken` and `devices.revokeUploadTokens`.
+`scripts/provision-esp32.ps1` issues a token and writes it to the device over USB without printing it. Owners can do the same from the app with `devices.issueUploadToken` and `devices.revokeUploadTokens`.
 
 A token can be issued before the device is paired. Uploads are refused with 403 until the device is linked to an account. They are then stored for that account, exactly as if the owner had sent them.
 
@@ -78,7 +89,7 @@ Base URL: the deployment's `.convex.site` address.
 | Endpoint | Body | Success |
 | --- | --- | --- |
 | `POST /device/telemetry` | one firmware `gps` line | `{success:true, received_at, fix, stored_history}` |
-| `POST /device/event` | one firmware `event` line | `{success:true, event_id}`, plus `duplicate:true` for a repeat |
+| `POST /device/event` | one firmware `event` line | `{success:true, event_id}`, plus `duplicate:true` for a repeat, or `alert_suppressed:true` when the crash was stored but not alerted (see Crash alerts) |
 
 Every request needs the headers `Authorization: Bearer <token>` and `Content-Type: application/json`. Bodies over 2 KB are refused. The response is JSON in the same `{success, error}` shape as the mutations:
 
@@ -89,9 +100,9 @@ Every request needs the headers `Authorization: Bearer <token>` and `Content-Typ
 | 401 | `Invalid device token.` (missing, malformed, unknown or revoked) | Backs off |
 | 403 | `This device is inactive.` or `This device is not linked to an account yet.` | Backs off |
 | 413 | `Request body is too large.` | Drops it |
-| 429 | `Too many requests.` (telemetry more than once a second per device; events are not limited) | Retries later |
+| 429 | `Too many requests.` (telemetry or events more than once a second per device, each counted separately) | Retries later |
 
-The server stamps the arrival time as the reading's time. The firmware therefore never queues old telemetry; it only retries events.
+The server stamps the arrival time as the reading's time. The firmware therefore never queues old telemetry; it only retries events. An event refused with 429 stores nothing, so its retry is not a duplicate.
 
 ## Several devices, and forgetting one
 
@@ -118,15 +129,19 @@ Limits: the server holds the key (the token's hash), so someone who could read t
 
 ## Crash alerts
 
-When a real crash arrives (not a simulated one), every **active** emergency contact of that device is alerted **15 s later**. That is the rider's 10 s cancel window on the device plus 5 s for the cancel to arrive over Wi-Fi: if the crash is cancelled by then, nothing is sent. If the cancel arrives after the alert went out, the contacts get an "alert cancelled, no action needed" follow-up.
+When a real crash arrives (not a simulated one), every **active** emergency contact of that device is alerted **15 s later**. That is the rider's 10 s cancel window on the device plus 5 s for the cancel to arrive over Wi-Fi: if the crash is cancelled by then, nothing is sent. If the cancel arrives after the alert went out, the contacts that received the crash alert get an "alert cancelled, no action needed" follow-up. Contacts that did not get the alert (added since, or whose send failed) get nothing.
 
-The alert contains the time, a Google Maps link and the speeds and impact. The location comes from the crash report; if that had no GPS fix, it uses the last known position, when it is under 30 minutes old.
+A device can have at most **3 alerted real crashes per 10 minutes**. Further crashes are stored as usual but nobody is alerted, and `events.report` (and `/device/event`) answer with `alert_suppressed:true`. This stops a faulty sensor from calling the contacts over and over. Simulated crashes, crashes with no active contact and repeats of the same crash (the Wi-Fi and phone paths) do not use up the cap. `events.sendNow` is the owner's own action and is not capped.
+
+The alert contains the time, a Google Maps link and the speeds and impact, and, for crashes and SOS only, the rider's **Medical info** (see below). Test messages and all-clears never carry it. The location comes from the crash report; if that had no GPS fix, it uses the last known position, when it is under 30 minutes old.
+
+**Medical info.** The owner keeps one emergency profile per account with `profile.save`: name, blood group, allergies, conditions, medications and notes (and a date of birth, which is never sent). Crash and SOS alerts show the non-empty fields in a "Medical info" section (escaped in the email). It belongs to the account, not the device, so releasing a device keeps it.
 
 **Contacts opt in.** A device can have up to 5. Nobody gets anything until they accept:
 - **Email:** the owner calls `alerts.addEmailContact`, which sends a confirmation email from your domain. The contact clicks the link, then a Confirm button. The link works once, for 48 hours. Every alert email has an unsubscribe link.
 - **Telegram:** the owner calls `alerts.addTelegramContact`, which returns a `https://t.me/<bot>?start=<code>` link to pass on. The contact opens it and taps Start; the link works once, for 48 hours. They can send `/stop` at any time.
 
-An owner can send at most 10 invitations a day. `alerts.sendTest` sends a clearly marked test message, at most once a minute. `alerts.deliveries` shows what went out and any send errors.
+If the confirmation email cannot be sent (bad address, mail service down), `alerts.contacts` shows the reason as `confirm_error` and the owner can call `alerts.resendConfirmation`. A resend issues a new code (the old link stops working) and, for Telegram, a new link. Invitations and resends share the limit: an owner can send at most 10 a day. `alerts.sendTest` sends a clearly marked test message, at most once a minute. `alerts.deliveries` shows what went out and any send errors.
 
 ### Setup
 
@@ -173,15 +188,18 @@ Public functions need a signed-in Clerk user. Mutations never throw for expected
 | `devices.status` (query) | `deviceId` | `{fix, latitude, longitude, speed_kmph, satellites, hdop, fix_age_ms, firmware_version, received_at}` or `null` | none |
 | `devices.claim` (mutation) | `code` (32 hex characters, case and spaces ignored) | `{success:true, device_id, display_name}` | `Sign in first.`, `Too many failed attempts. Wait 15 minutes and try again.`, `Enter the 32-character pairing code.`, `Pairing code is invalid, expired, or already used.`, `This device is already linked to an account or is inactive. Contact the project owner.` |
 | `devices.updateSettings` (mutation) | `deviceId`, `storeHistory?`, `historyRetentionDays?` | `{success:true}` | `Sign in first.`, `Device not found.`, `Retention must be a whole number of days from 1 to 90.` |
-| `telemetry.ingest` (mutation) | `deviceId`, `telemetry` (one firmware `gps` line), `capturedAt?` (ms) | `{success:true, received_at, fix, stored_history}` | `Sign in first.`, `Device not found.`, `This device is inactive.`, `Reading is too old to store.`, plus the validation errors below |
+| `telemetry.ingest` (mutation) | `deviceId`, `telemetry` (one firmware `gps` line), `capturedAt?` (ms) | `{success:true, received_at (ms since the epoch, a number), fix, stored_history}` | `Sign in first.`, `Device not found.`, `This device is inactive.`, `Reading is too old to store.`, plus the validation errors below |
 | `telemetry.history` (query) | `deviceId`, `limit?` (1-200, default 50) | newest first: `{id, latitude, longitude, speed_kmph, satellites, hdop, fix_age_ms, recorded_at}` | none |
-| `events.report` (mutation) | `deviceId`, `event` (one firmware `event` line) | `{success:true, event_id}`, plus `duplicate:true` for a repeat | `Sign in first.`, `Device not found.`, `This device is inactive.`, `No matching crash to cancel.`, plus the validation errors below |
-| `alerts.contacts` (query) | `deviceId` | `{id, channel, name, email, status, link_expires_at, created_at}[]` | none |
+| `events.report` (mutation) | `deviceId`, `event` (one firmware `event` line) | `{success:true, event_id}`, plus `duplicate:true` for a repeat, or `alert_suppressed:true` when the crash was stored but the per-device alert cap (3 per 10 minutes) stopped its alert | `Sign in first.`, `Device not found.`, `This device is inactive.`, `No matching crash to cancel.`, plus the validation errors below |
+| `alerts.contacts` (query) | `deviceId` | `{id, channel, name, email, status, link_expires_at, confirm_error, created_at}[]`; `confirm_error` is the last confirmation-email failure of a pending email contact, else `null` | none |
 | `alerts.addEmailContact` (mutation) | `deviceId`, `email`, `name?` | `{success:true, contact_id}` | `Sign in first.`, `Device not found.`, `Enter a valid email address.`, `That email is already a contact for this device.`, `A device can have at most 5 emergency contacts.`, `Too many invitations today. Try again tomorrow.` |
 | `alerts.addTelegramContact` (mutation) | `deviceId`, `name?` | `{success:true, contact_id, link}` | as above, plus `Telegram alerts are not configured.` |
+| `alerts.resendConfirmation` (mutation) | `deviceId`, `contactId` | pending email contact: `{success:true, channel:"email"}`; pending Telegram contact: `{success:true, channel:"telegram", link}` | `Sign in first.`, `Contact not found.`, `This contact is already confirmed.`, `Telegram alerts are not configured.`, `Too many invites. Try again later.` |
 | `alerts.removeContact` (mutation) | `contactId` | `{success:true}` | `Sign in first.`, `Contact not found.` |
 | `alerts.sendTest` (mutation) | `deviceId` | `{success:true}` | `Sign in first.`, `Device not found.`, `Add and confirm an emergency contact first.`, `Wait a minute between test alerts.` |
 | `alerts.deliveries` (query) | `deviceId`, `limit?` (1-100, default 20) | newest first: `{kind, channel, contact_id, event_id, ok, error, at}` | none |
+| `profile.get` (query) | none | `null` if never saved or signed out, else `{full_name, blood_group, allergies, conditions, medications, emergency_notes, date_of_birth, updated_at}` (`""` for unset text, `date_of_birth` is `null` when unset) | none |
+| `profile.save` (mutation) | `fullName?`, `bloodGroup?`, `allergies?`, `conditions?`, `medications?`, `emergencyNotes?`, `dateOfBirth?` (strings; omitted keeps the value, `""` clears it) | `{success:true, updated_at}` | `Sign in first.`, `Full name is too long (max 80 characters).`, `Allergies`, `Conditions` and `Medications` the same with 300, `Emergency notes ...` with 500, `Blood group must be one of A+, A-, B+, B-, AB+, AB-, O+, O-, Unknown.`, `Date of birth must be a past date as YYYY-MM-DD.` |
 | `events.recent` (query) | `deviceId`, `limit?` (1-50, default 10) | newest first: `{id, event_type, event_status, source, device_event_id, latitude, longitude, speed_before, speed_after, peak_g, cancelled_at, created_at}` | none |
 | `events.sos` (mutation) | `deviceId`, `latitude?`, `longitude?` (the phone's position, both or neither) | `{success:true, event_id}`, plus `duplicate:true` for a press within 60 s of the last, or `no_contacts:true` when nobody can be alerted | `Sign in first.`, `Device not found.`, `This device is inactive.`, `Invalid latitude.`, `Invalid longitude.`, `latitude and longitude must be given together.` |
 | `events.sendNow` (mutation) | `deviceId`, `eventId` (a detected crash) | `{success:true, event_id}` | `Sign in first.`, `Device not found.`, `Crash not found.`, `Simulated crashes never alert anyone.`, `This crash was cancelled.`, `Add and confirm an emergency contact first.` |
@@ -191,13 +209,14 @@ SOS is stored as `event_type:"sos"`, `event_status:"confirmed"`, `source:"app"`.
 Notes:
 - Failed pairing attempts are counted per user: at most 5 per 15 minutes. After that, even the right code is refused. "Already linked or inactive" does not count as a failure and leaves the code usable.
 - Telemetry: only `type:"gps"` is accepted. Simulated readings (`sim:true`) are refused. A fix older than 2000 ms is stored as `fix:false` with no coordinates. A reading whose `capturedAt` is more than 5 s old is refused, so a queued reading replayed after a reconnect never looks current. Validation errors include `telemetry must be an object.`, `Only telemetry of type "gps" is accepted.`, `Simulated readings are not stored.`, `fix must be true or false.`, `Invalid lat.` and `Invalid lon.`.
-- Events: a crash is stored as `detected`, or as `test` when its source is `simulated`. `crash_cancelled` cancels the newest crash with the same device event id.
+- Events: a crash is stored as `detected`, or as `test` when its source is `simulated`. `crash_cancelled` cancels the newest crash with the same device event id: a real crash becomes `cancelled`, a simulated one stays `test`. Both get `cancelled_at`.
+- Profile text is trimmed and stripped of control characters (line breaks stay in the multi-line fields). Only the signed-in owner can read or change their profile.
 - Repeats: the same crash can arrive from the device over Wi-Fi and from the owner's phone or laptop forwarding the same line. A crash with the same device, `id`, source and readings (speeds, `peak_g`, position) within 10 minutes of the first returns the first event with `duplicate:true` and schedules no second alert. A repeated cancel within 10 minutes of the first does the same, and sends no second all-clear. The `id` restarts at 0 on every boot, so a new crash that reuses an id but has different readings is still recorded. Validation errors include `event must be an object.`, `Only events of type "event" are accepted.`, `id must be an integer from 0 to 65535.` and `Invalid source.`.
 - The latest state is kept in `deviceStatus`, one row per device, overwritten on every line. Its `received_at` is the last contact time.
 
 ## History and retention
 
-Off by default. The owner turns it on with `devices.updateSettings` (the dashboard's My device panel does this) and picks 1 to 90 days (default 7). Valid fixes are then appended to `gpsReadings`. Old rows are removed in two ways:
+Off by default. The owner turns it on with `devices.updateSettings` (the app's device settings do this) and picks 1 to 90 days (default 7). Valid fixes are then appended to `gpsReadings`. Old rows are removed in two ways:
 
 - On each insert, up to 20 rows past retention are deleted.
 - The daily cron deletes the rest, in pages, so lowering retention from 90 to 1 day clears the backlog.
@@ -209,7 +228,8 @@ Off by default. The owner turns it on with `devices.updateSettings` (the dashboa
 - No public data. Nothing here is readable without signing in as the owner.
 - Pairing codes are stored only as SHA-256 hashes. Failed attempts are deleted after a day. Expired codes, and codes used more than 30 days ago, are deleted by the hourly cron.
 - Emergency contacts get a location only when a real crash is not cancelled, and only after they opted in. Link codes are stored as SHA-256 hashes and work once. Delivery logs are deleted after 90 days.
-- Releasing a device (by the owner or an admin) wipes the owner's contacts, last position, history, events and alert log, so the next owner inherits none of it.
+- Releasing a device (by the owner or an admin) wipes the owner's contacts, last position, history, events and alert log, so the next owner inherits none of it. The medical profile belongs to the account and stays.
+- The medical profile is read only by its owner and is sent only to that owner's confirmed contacts, in crash and SOS alerts.
 - `admin:*`, `deviceApi:*` and `alertsSend:*` functions are internal and cannot be called from a browser.
 - Upload tokens are stored only as SHA-256 hashes, and the firmware never prints them. A token only lets a device add data to its owner's account. It cannot read anything.
 
@@ -220,6 +240,7 @@ Off by default. The owner turns it on with `devices.updateSettings` (the dashboa
 | `prune history` | daily, 03:00 | Delete `gpsReadings` past each device's retention. Reschedules itself while more remain. |
 | `prune attempts and claim codes` | hourly, minute 17 | Delete `pairingAttempts` older than 1 day, and claim codes expired or used more than 30 days ago. |
 | `prune alert invitations and logs` | hourly, minute 41 | Delete expired contact invitations, invitation counters older than a day, and alert deliveries older than 90 days. |
+| `prune revoked upload tokens` | daily, 03:30 | Delete upload tokens revoked more than 30 days ago. Reschedules itself while more remain. |
 
 ## Tests
 
@@ -234,7 +255,8 @@ Tests run in vitest with `convex-test`. They cover:
 - owner-only queries;
 - several devices per account, releasing a device, and the Bluetooth link check;
 - the device HTTP endpoints and upload tokens;
-- crash alerts: opt-in, the cancel window, follow-ups, limits and the Telegram webhook;
+- crash alerts: opt-in, the cancel window, follow-ups, limits, the per-device alert cap, medical info, confirmation failures and resend, and the Telegram webhook;
+- the emergency profile: validation and owner isolation;
 - the crons and the migration import.
 
 ## Deploy

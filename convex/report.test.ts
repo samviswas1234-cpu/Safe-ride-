@@ -136,10 +136,17 @@ describe("events.report", () => {
     expect(b.cancelledAt).toBeUndefined();
   });
 
-  test("cancelling a simulated crash works and sets 'cancelled'", async () => {
+  test("cancelling a simulated crash keeps it a test and records when it was cancelled", async () => {
     await send({ ...CRASH, source: "simulated" });
     expect((await send(CANCEL)).success).toBe(true);
-    expect((await events())[0].eventStatus).toBe("cancelled");
+    const [e] = await events();
+    expect(e.eventStatus).toBe("test");
+    expect(e.cancelledAt).toBeTypeOf("number");
+    // Same as a real one: a repeat of the cancel is a duplicate, and the status does not change.
+    expect(await send(CANCEL)).toMatchObject({ success: true, duplicate: true });
+    expect((await events())[0].eventStatus).toBe("test");
+    expect((await alice().query(api.events.recent, { deviceId: D1 }))[0]).toMatchObject({ event_status: "test" });
+    expect((await alice().query(api.events.recent, { deviceId: D1 }))[0].cancelled_at).toBeTypeOf("number");
   });
 
   test("crash_cancelled with no matching crash fails", async () => {

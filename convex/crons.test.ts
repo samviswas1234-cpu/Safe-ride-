@@ -104,3 +104,33 @@ describe("crons.pruneAttempts", () => {
     expect(await count("pairingAttempts")).toBe(0);
   });
 });
+
+describe("crons.pruneTokens", () => {
+  const tokens = () => t.run((ctx) => ctx.db.query("deviceTokens").collect());
+
+  test("deletes tokens revoked over 30 days ago and keeps live and recently revoked ones", async () => {
+    const dev = await seedDevice(t);
+    await t.run(async (ctx) => {
+      const row = (tokenHash: string, revokedAt?: number) =>
+        ctx.db.insert("deviceTokens", { deviceId: dev, tokenHash, createdAt: Date.now() - 100 * DAY, revokedAt });
+      await row("revoked-long-ago", Date.now() - 31 * DAY);
+      await row("revoked-recently", Date.now() - 29 * DAY);
+      await row("live");
+    });
+    expect((await t.mutation(internal.crons.pruneTokens, {})).deleted).toBe(1);
+    expect((await tokens()).map((r) => r.tokenHash).sort()).toEqual(["live", "revoked-recently"]);
+  });
+
+  test("is bounded per run and reschedules itself while more remain", async () => {
+    const dev = await seedDevice(t);
+    await t.run(async (ctx) => {
+      for (let i = 0; i < 600; i++) {
+        await ctx.db.insert("deviceTokens", { deviceId: dev, tokenHash: `old-${i}`, createdAt: 0, revokedAt: Date.now() - 40 * DAY });
+      }
+      await ctx.db.insert("deviceTokens", { deviceId: dev, tokenHash: "live", createdAt: 0 });
+    });
+    expect((await t.mutation(internal.crons.pruneTokens, {})).deleted).toBe(500);
+    await drain();
+    expect((await tokens()).map((r) => r.tokenHash)).toEqual(["live"]);
+  });
+});

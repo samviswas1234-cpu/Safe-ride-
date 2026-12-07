@@ -1,7 +1,7 @@
 import { internal } from "../_generated/api";
 import type { MutationCtx } from "../_generated/server";
 import { hasActiveContact } from "../alerts";
-import { ALERT_DELAY_MS } from "./alerts";
+import { ALERT_CAP_WINDOW_MS, ALERT_DELAY_MS, MAX_ALERTED_CRASHES } from "./alerts";
 import { fail, ownedDevice } from "./device";
 import { Invalid, parseEvent, type ParsedEvent } from "./validate";
 
@@ -51,6 +51,22 @@ export async function reportForOwner(
     );
     if (first) return { success: true as const, event_id: first._id as string, duplicate: true as const };
 
+    // Alert only if there is someone to alert, the crash is real, and this device has not
+    // already had its share of alerts: a faulty sensor must not wake contacts again and again.
+    // A repeat of the same crash returned above, so it never counts twice.
+    let alert = ev.source !== "simulated" && (await hasActiveContact(ctx, device._id));
+    let suppressed = false;
+    if (alert) {
+      const alerted = await ctx.db.query("emergencyEvents")
+        .withIndex("by_device_created", (q) => q.eq("deviceId", device._id).gte("createdAt", now - ALERT_CAP_WINDOW_MS))
+        .filter((q) => q.eq(q.field("alertScheduled"), true))
+        .take(MAX_ALERTED_CRASHES);
+      if (alerted.length >= MAX_ALERTED_CRASHES) {
+        alert = false;
+        suppressed = true;
+      }
+    }
+
     // A simulated crash is a test, never a detected one.
     const id = await ctx.db.insert("emergencyEvents", {
       deviceId: device._id,
@@ -63,18 +79,21 @@ export async function reportForOwner(
       speedBefore: ev.speedBefore ?? undefined,
       speedAfter: ev.speedAfter ?? undefined,
       peakG: ev.peakG ?? undefined,
+      alertScheduled: alert ? true : undefined,
       createdAt: now,
     });
     // Alert the emergency contacts once the rider's cancel window has passed, unless cancelled
     // by then. Simulated crashes (tests) never alert anyone.
-    if (ev.source !== "simulated" && (await hasActiveContact(ctx, device._id))) {
+    if (alert) {
       await ctx.scheduler.runAfter(ALERT_DELAY_MS, internal.alertsSend.deliver, {
         deviceId: device._id,
         eventId: id,
         kind: "crash",
       });
     }
-    return { success: true as const, event_id: id as string };
+    return suppressed
+      ? { success: true as const, event_id: id as string, alert_suppressed: true as const }
+      : { success: true as const, event_id: id as string };
   }
 
   // crash_cancelled: the device can only cancel its current alert, which is the newest crash
@@ -92,7 +111,8 @@ export async function reportForOwner(
     }
     return fail("No matching crash to cancel.");
   }
-  await ctx.db.patch(open._id, { eventStatus: "cancelled", cancelledAt: now });
+  // A simulated crash stays a test: it must never read as a real crash that was cancelled.
+  await ctx.db.patch(open._id, { eventStatus: open.eventStatus === "test" ? "test" : "cancelled", cancelledAt: now });
   // Cancelled after the alert already went out: tell the contacts it is a false alarm.
   const alerted = await ctx.db.query("alertDeliveries").withIndex("by_event", (q) => q.eq("eventId", open._id))
     .filter((q) => q.and(q.eq(q.field("kind"), "crash"), q.eq(q.field("ok"), true))).first();

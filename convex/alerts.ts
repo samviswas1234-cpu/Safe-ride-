@@ -17,6 +17,7 @@ import {
 import { clampLimit, fail, ownedDevice } from "./lib/device";
 import { randomHex, sha256Hex } from "./lib/hash";
 import { getOwnerId } from "./lib/owner";
+import { loadMedicalInfo } from "./lib/profile";
 
 const DAY_MS = 864e5;
 const channelV = v.union(v.literal("email"), v.literal("telegram"));
@@ -40,6 +41,8 @@ export const contacts = query({
       email: c.email ?? null,
       status: c.status,
       link_expires_at: c.status === "pending" ? c.linkExpiresAt ?? null : null,
+      // Why the last confirmation email did not go out; the owner can resend it.
+      confirm_error: c.status === "pending" && c.channel === "email" ? c.confirmError ?? null : null,
       created_at: c.createdAt,
     }));
   },
@@ -53,11 +56,26 @@ async function canInvite(ctx: MutationCtx, ownerId: string, deviceId: string) {
   // Expired invitations do not hold a slot.
   const live = existing.filter((c) => c.status === "active" || (c.linkExpiresAt ?? 0) > Date.now());
   if (live.length >= MAX_CONTACTS) return fail(`A device can have at most ${MAX_CONTACTS} emergency contacts.`);
+  if (await inviteLimitReached(ctx, ownerId)) return fail("Too many invitations today. Try again tomorrow.");
+  return { device, existing };
+}
+
+/** The owner has used up today's invitations (new contacts and resends share the limit). */
+async function inviteLimitReached(ctx: MutationCtx, ownerId: string): Promise<boolean> {
   const since = Date.now() - DAY_MS;
   const invites = await ctx.db.query("alertInvites")
     .withIndex("by_owner_time", (q) => q.eq("ownerId", ownerId).gt("at", since)).take(MAX_INVITES_PER_DAY);
-  if (invites.length >= MAX_INVITES_PER_DAY) return fail("Too many invitations today. Try again tomorrow.");
-  return { device, existing };
+  return invites.length >= MAX_INVITES_PER_DAY;
+}
+
+/**
+ * A fresh single-use link code for a pending contact, counted against the owner's invitation
+ * limit. Returns the raw code once, and the fields to store (only the hash is kept).
+ */
+async function newLinkCode(ctx: MutationCtx, ownerId: string, now: number) {
+  const code = randomHex(16);
+  await ctx.db.insert("alertInvites", { ownerId, at: now });
+  return { code, link: { linkHash: await sha256Hex(code), linkExpiresAt: now + LINK_TTL_MS } };
 }
 
 /** Insert a pending contact with a fresh single-use link code. Returns the raw code once. */
@@ -68,18 +86,20 @@ async function insertPending(
   fields: { channel: "email" | "telegram"; email?: string; name?: string },
 ) {
   const now = Date.now();
-  const code = randomHex(16);
+  const { code, link } = await newLinkCode(ctx, ownerId, now);
   const contactId = await ctx.db.insert("alertContacts", {
     deviceId: device._id,
     ...fields,
     status: "pending",
-    linkHash: await sha256Hex(code),
-    linkExpiresAt: now + LINK_TTL_MS,
+    ...link,
     unsubscribeToken: randomHex(16),
     createdAt: now,
   });
-  await ctx.db.insert("alertInvites", { ownerId, at: now });
   return { contactId, code };
+}
+
+function telegramLink(bot: string, code: string): string {
+  return `https://t.me/${bot.replace(/^@/, "")}?start=${code}`;
 }
 
 /** Add an email contact. They get a confirmation email and receive nothing until they confirm. */
@@ -123,8 +143,37 @@ export const addTelegramContact = mutation({
     return {
       success: true as const,
       contact_id: contactId as string,
-      link: `https://t.me/${bot.replace(/^@/, "")}?start=${code}`,
+      link: telegramLink(bot, code),
     };
+  },
+});
+
+/**
+ * Send a pending contact a new confirmation: a new code, valid for 48 hours (the old one stops
+ * working). Email contacts get the email again; Telegram contacts get a new t.me link to pass
+ * on. Counts against the daily invitation limit.
+ */
+export const resendConfirmation = mutation({
+  args: { deviceId: v.string(), contactId: v.string() },
+  handler: async (ctx, args) => {
+    const ownerId = await getOwnerId(ctx);
+    if (!ownerId) return fail("Sign in first.");
+    const device = await ownedDevice(ctx, ownerId, args.deviceId);
+    const id = ctx.db.normalizeId("alertContacts", args.contactId);
+    const contact = device && id ? await ctx.db.get(id) : null;
+    if (!device || !contact || contact.deviceId !== device._id) return fail("Contact not found.");
+    if (contact.status !== "pending") return fail("This contact is already confirmed.");
+    const bot = process.env.TELEGRAM_BOT_USERNAME;
+    if (contact.channel === "telegram" && !bot) return fail("Telegram alerts are not configured.");
+    if (await inviteLimitReached(ctx, ownerId)) return fail("Too many invites. Try again later.");
+
+    const { code, link } = await newLinkCode(ctx, ownerId, Date.now());
+    await ctx.db.patch(contact._id, { ...link, confirmError: undefined });
+    if (contact.channel === "email") {
+      await ctx.scheduler.runAfter(0, internal.alertsSend.sendEmailConfirmation, { contactId: contact._id, code });
+      return { success: true as const, channel: "email" as const };
+    }
+    return { success: true as const, channel: "telegram" as const, link: telegramLink(bot!, code) };
   },
 });
 
@@ -214,12 +263,18 @@ export const alertPayload = internalQuery({
     }
 
     const already = new Set<string>();
+    // Contacts that really got the crash alert: only they hear that it was a false alarm.
+    const alerted = new Set<string>();
     if (event) {
       const sent = await ctx.db.query("alertDeliveries").withIndex("by_event", (q) => q.eq("eventId", event._id)).collect();
-      for (const d of sent) if (d.ok && d.kind === args.kind) already.add(d.contactId);
+      for (const d of sent) {
+        if (!d.ok) continue;
+        if (d.kind === args.kind) already.add(d.contactId);
+        if (d.kind === "crash") alerted.add(d.contactId);
+      }
     }
     const recipients = (await ctx.db.query("alertContacts").withIndex("by_device", (q) => q.eq("deviceId", device._id)).collect())
-      .filter((c) => c.status === "active" && !already.has(c._id))
+      .filter((c) => c.status === "active" && !already.has(c._id) && (args.kind !== "cancelled" || alerted.has(c._id)))
       .map((c) => ({ id: c._id, channel: c.channel, email: c.email, chatId: c.telegramChatId, unsubscribeToken: c.unsubscribeToken }));
     if (recipients.length === 0) return { skip: "no recipients" };
 
@@ -249,6 +304,8 @@ export const alertPayload = internalQuery({
         speedBefore: event?.speedBefore ?? null,
         speedAfter: event?.speedAfter ?? null,
         peakG: event?.peakG ?? null,
+        // Medical info goes to crash and SOS alerts only, never to tests or all-clears.
+        medical: args.kind === "crash" || args.kind === "sos" ? await loadMedicalInfo(ctx, device.ownerId) : null,
         timeZone: process.env.ALERT_TIME_ZONE,
       },
       recipients,
@@ -292,6 +349,20 @@ export const pendingEmail = internalQuery({
   },
 });
 
+/** Remember how the confirmation email went, so the owner sees a failure and can resend. */
+export const recordConfirmation = internalMutation({
+  args: { contactId: v.id("alertContacts"), ok: v.boolean(), error: v.optional(v.string()) },
+  handler: async (ctx, args) => {
+    const c = await ctx.db.get(args.contactId);
+    if (!c || c.status !== "pending") return null;
+    await ctx.db.patch(c._id, {
+      confirmSentAt: Date.now(),
+      confirmError: args.ok ? undefined : (args.error ?? "The confirmation email could not be sent.").slice(0, 300),
+    });
+    return null;
+  },
+});
+
 /** Activate the pending contact a link code belongs to. */
 async function activate(ctx: MutationCtx, codeHash: string, channel: "email" | "telegram") {
   const c = await ctx.db.query("alertContacts").withIndex("by_link_hash", (q) => q.eq("linkHash", codeHash)).unique();
@@ -304,7 +375,13 @@ export const confirmEmail = internalMutation({
   handler: async (ctx, args) => {
     const c = await activate(ctx, args.codeHash, "email");
     if (!c) return { ok: false as const };
-    await ctx.db.patch(c._id, { status: "active", linkHash: undefined, linkExpiresAt: undefined, confirmedAt: Date.now() });
+    await ctx.db.patch(c._id, {
+      status: "active",
+      linkHash: undefined,
+      linkExpiresAt: undefined,
+      confirmError: undefined,
+      confirmedAt: Date.now(),
+    });
     const device = await ctx.db.get(c.deviceId);
     return { ok: true as const, deviceName: device?.displayName ?? "SafeRide device" };
   },

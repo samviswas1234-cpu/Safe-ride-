@@ -98,6 +98,10 @@ ${lines.slice(0, 2).map((l) => `<p>${escapeHtml(l)}</p>`).join("\n")}
 <p><a href="${escapeHtml(link)}" style="display:inline-block;padding:10px 16px;background:#c62828;color:#fff;text-decoration:none;border-radius:6px">Confirm emergency contact</a></p>
 <p style="font-size:13px;color:#666">The link works once, for 48 hours. ${escapeHtml(lines[3])}</p>
 </body></html>`;
-    return await sendEmail(c.email, `Confirm: emergency contact for SafeRide "${c.deviceName}"`, lines.join("\n\n"), html);
+    const result = await sendEmail(c.email, `Confirm: emergency contact for SafeRide "${c.deviceName}"`, lines.join("\n\n"), html);
+    // Otherwise a failed send (bad address, mail service down) leaves the contact "pending"
+    // forever with nothing to tell the owner why.
+    await ctx.runMutation(internal.alerts.recordConfirmation, { contactId: args.contactId, ...result });
+    return result;
   },
 });
