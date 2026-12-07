@@ -417,7 +417,21 @@ const char *cloudProve(const char *nonce, char *out, size_t outSize) {
   bool ok = md != NULL && mbedtls_md(md, (const uint8_t *)token, CLOUD_TOKEN_LEN, digest) == 0;
   if (ok) {
     toHex(digest, sizeof(digest), key);
-    ok = mbedtls_md_hmac(md, (const uint8_t *)key, 64, (const uint8_t *)nonce, n, mac) == 0;
+    // HMAC-SHA256 by hand (RFC 2104) on the plain mbedtls_md_* hash API. mbedtls 4 (ESP32 core
+    // 4.0.0) dropped mbedtls_md_hmac*(). The 64-byte key is exactly the SHA-256 block size, so it
+    // is used as is (no key hashing or padding).
+    uint8_t pad[64];
+    mbedtls_md_context_t ctx;
+    mbedtls_md_init(&ctx);
+    ok = mbedtls_md_setup(&ctx, md, 0) == 0;
+    for (int i = 0; i < 64; i++) pad[i] = (uint8_t)key[i] ^ 0x36;
+    ok = ok && mbedtls_md_starts(&ctx) == 0 && mbedtls_md_update(&ctx, pad, 64) == 0 &&
+         mbedtls_md_update(&ctx, (const uint8_t *)nonce, n) == 0 && mbedtls_md_finish(&ctx, digest) == 0;
+    for (int i = 0; i < 64; i++) pad[i] = (uint8_t)key[i] ^ 0x5c;
+    ok = ok && mbedtls_md_starts(&ctx) == 0 && mbedtls_md_update(&ctx, pad, 64) == 0 &&
+         mbedtls_md_update(&ctx, digest, 32) == 0 && mbedtls_md_finish(&ctx, mac) == 0;
+    mbedtls_md_free(&ctx);
+    memset(pad, 0, sizeof(pad));
   }
   memset(token, 0, sizeof(token));
   memset(key, 0, sizeof(key));

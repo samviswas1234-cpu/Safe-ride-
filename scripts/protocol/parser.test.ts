@@ -1,6 +1,6 @@
 // Run from the repo root: npm test
 import { assert, expect, test } from "vitest";
-import { LineSplitter, proveCommand } from "./serialProtocol.ts";
+import { LineSplitter, proveCommand, UNBOND_COMMAND } from "./serialProtocol.ts";
 import { parseTelemetryLine } from "./telemetryValidation.ts";
 
 const H = '"device":"SafeRide-ESP32","fw":"2.0.0"';
@@ -268,4 +268,11 @@ test("proveCommand builds the line the firmware expects and refuses a bad nonce"
   for (const bad of ["", "abc", "a".repeat(65), "ABCDEF12", "0123456g", "0123456) status(", "0123 4567"]) {
     expect(() => proveCommand(bad), bad).toThrow(RangeError);
   }
+});
+
+test("unbond command and its ack", () => {
+  expect(UNBOND_COMMAND).toStrictEqual("unbond()\n");
+  expect(parse(line('"type":"ack","cmd":"unbond","ok":true'))).toStrictEqual({
+    type: "ack", device: "SafeRide-ESP32", fw: "2.0.0", cmd: "unbond", ok: true, error: null, info: null,
+  });
 });

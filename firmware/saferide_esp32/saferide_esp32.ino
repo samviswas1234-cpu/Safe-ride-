@@ -1,5 +1,5 @@
 /*
-  SafeRide ESP32 firmware 2.2.0
+  SafeRide ESP32 firmware 2.3.0
   ESP32 DevKit + NEO-6M GPS + I2C OLED (+ optional MPU-6050). Reads GPS NMEA, prints one
   JSON line per second on USB serial (115200 baud), shows a short status on the OLED and,
   when configured, uploads to the Convex backend over Wi-Fi + HTTPS from a task on core 0.
@@ -30,7 +30,7 @@
 #include "ble.h"
 
 // ---------------------------------------------------------------- config ---
-#define FW_VERSION      "2.2.0"
+#define FW_VERSION      "2.3.0"
 #define DEVICE_NAME     "SafeRide-ESP32"
 
 #define GPS_RX_PIN      16       // ESP32 receives from GPS TX
@@ -737,7 +737,7 @@ static void handleCommand(char *line) {
     if (strcmp(s, "sim") == 0) { cmdSim(s, args ? args : (char *)""); return; }
     if (strcmp(s, "help") == 0) {
       if (!noArgs) { ackErr(s, "bad args"); return; }
-      ackOk(s, "help() status() diag() crash() cancel() prove(nonce) sim(spd) sim(lat,lon,spd) sim(off) selftest() "
+      ackOk(s, "help() status() diag() crash() cancel() prove(nonce) unbond() sim(spd) sim(lat,lon,spd) sim(off) selftest() "
                "config forget ssid <s> pass <p> token <hex> url <https> cloud on|off interval <10-3600>");
       return;
     }
@@ -751,6 +751,12 @@ static void handleCommand(char *line) {
       l.add(",\"proof\":\"%s\"", proof);
       l.end();
       l.send();
+      return;
+    }
+    if (strcmp(s, "unbond") == 0) {                    // forget all bonded phones ("Forget device")
+      if (!noArgs) { ackErr(s, "bad args"); return; }
+      ackOk(s);
+      bleUnbondAll();                                  // deferred until the ack has been sent
       return;
     }
     if (strcmp(s, "status") == 0) {
@@ -800,10 +806,10 @@ static void handleCommand(char *line) {
       return;
     }
   }
-  for (char *p = s; *p; p++) {              // keep the echoed name JSON-safe
-    if (!((*p >= 'a' && *p <= 'z') || (*p >= '0' && *p <= '9') || *p == '_')) *p = '_';
-  }
-  ackErr(s, "unknown command");
+  // Echo only the command word, never the arguments: a typo such as "tokn <hex>" or "pas <pw>"
+  // would otherwise print the secret on USB and mirror it to the bonded phone. word is already
+  // lower case and limited to [a-z0-9_], so it is JSON-safe.
+  ackErr(wl > 0 ? word : "?", "unknown command");
 }
 
 // Non-blocking: consumes only what is already in the UART buffer.

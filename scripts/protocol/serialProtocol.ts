@@ -7,6 +7,14 @@ export const SERIAL_BAUD_RATE = 115200;
 export const CANCEL_COMMAND = "cancel()\n";
 
 /**
+ * Host command that makes the device forget every bonded phone and drop the current BLE link
+ * (firmware 2.3.0+; the phone app's "Forget device"). Allowed over BLE. The device acks first
+ * ({"type":"ack","cmd":"unbond","ok":true}), then disconnects. A phone can only pair again in the
+ * 120 s pairing window after the next reboot.
+ */
+export const UNBOND_COMMAND = "unbond()\n";
+
+/**
  * Host command that makes the device prove it holds its upload token (firmware 2.2.0+). The
  * nonce comes from the backend (devices.linkChallenge): 8 to 64 lower-case hex characters.
  * Allowed over BLE. The reply is a ProofMessage; send its `proof` to devices.verifyLink.
@@ -32,6 +40,8 @@ interface MessageBase {
  * carry an "http" field that this parser ignores), event_expired and event_queue_full.
  * Firmware 2.1.0+ adds ble_connected and ble_disconnected (a phone linked or dropped over BLE).
  * Firmware 2.2.0+ adds the prove command and its "proof" reply (see ProofMessage).
+ * Firmware 2.3.0+ adds the unbond command (see UNBOND_COMMAND) and no longer echoes arguments in
+ * the "unknown command" ack (only the command word, or "?").
  *
  * BLE transport (firmware 2.1.0+): the same JSON lines are also notified over the Nordic UART
  * Service, service 6E400001-B5A3-F393-E0A9-E50E24DCCA9E, RX (phone writes commands, write or
@@ -41,7 +51,7 @@ interface MessageBase {
  * must reassemble until the LF; nothing is sent until it subscribes to TX over an encrypted link
  * (LE Secure Connections, Just Works bonding; new bonds only in the first 120 s after boot).
  * Commands written to RX use the same syntax as serial, one per LF-terminated line (max 200
- * characters). Only status, diag, config, cancel, crash, interval, forget, help and prove (2.2.0+)
+ * characters). Only status, diag, config, cancel, crash, interval, forget, help, prove (2.2.0+) and unbond (2.3.0+)
  * are accepted; anything else gets {"type":"ack","ok":false,"error":"not allowed over bluetooth"}.
  */
 export const STATUS_VALUES = [

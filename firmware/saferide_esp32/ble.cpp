@@ -32,6 +32,14 @@ static volatile int g_bondsAtConnect = 0;        // bond count when the link cam
 
 static volatile bool g_windowClosed = false;     // latched: millis() wraps after 49 days
 
+// Pending "unbond" request (main loop only). The ack for the command is still in the TX ring when
+// bleUnbondAll() is called, so the bonds are deleted and the phone dropped a moment later.
+static bool g_unbondPending = false;
+static unsigned long g_unbondMs = 0;             // when it was requested
+static unsigned long g_unbondEmptyMs = 0;        // when the TX ring became empty (0 = not yet)
+#define BLE_UNBOND_MAX_WAIT_MS  1500UL           // give up waiting for the ring after this long
+#define BLE_UNBOND_FLUSH_MS     250UL            // after the ring is empty: let the stack send it
+
 // TX ring (main loop only, so no locking).
 static uint8_t g_ring[BLE_TX_RING_SIZE];
 static size_t g_head = 0, g_tail = 0, g_used = 0;
@@ -179,9 +187,35 @@ void bleSendLine(const char *b, size_t n) {
   g_used += n;
 }
 
+// Delete every bond and drop the current phone (main loop only).
+static void doUnbond() {
+  g_unbondPending = false;
+  NimBLEDevice::deleteAllBonds();
+  uint16_t conn = g_conn;
+  if (g_server && conn != BLE_NO_CONN) g_server->disconnect(conn);   // onDisconnect restarts advertising
+}
+
+void bleUnbondAll() {
+  if (!g_server) return;
+  if (!linkReady()) { doUnbond(); return; }        // nobody to send the ack to: act now
+  g_unbondPending = true;
+  g_unbondMs = millis();
+  g_unbondEmptyMs = 0;
+}
+
 void blePump() {
   pairingOpen();                                   // keep the latch current
   if (!g_server) return;
+  if (g_unbondPending) {
+    // Wait (without blocking) until the ack has left the ring and had time to go out, then act.
+    unsigned long now = millis();
+    if (g_used == 0 && g_unbondEmptyMs == 0) g_unbondEmptyMs = now ? now : 1;
+    if ((g_unbondEmptyMs != 0 && now - g_unbondEmptyMs >= BLE_UNBOND_FLUSH_MS) ||
+        now - g_unbondMs >= BLE_UNBOND_MAX_WAIT_MS || !linkReady()) {
+      doUnbond();
+      return;
+    }
+  }
   if (!linkReady()) {                              // nobody listening: forget what is queued
     g_head = g_tail = g_used = 0;
     return;
@@ -218,9 +252,10 @@ bool blePopEvent(uint8_t *ev) {
 // deliberately absent: Wi-Fi credentials and the upload token must never travel over BLE, and
 // a fake GPS position must not be injectable from the air. prove is allowed: its reply is an
 // HMAC that cannot be turned back into the token, and it only helps with a nonce the backend
-// issued to the device's owner.
+// issued to the device's owner. unbond is allowed: only an already bonded, encrypted phone can
+// send it, and it only removes bonds (the phone app's "Forget device").
 bool bleAllowedCommand(const char *word) {
-  static const char *const names[] = {"status", "diag", "config", "cancel", "crash", "interval", "forget", "help", "prove"};
+  static const char *const names[] = {"status", "diag", "config", "cancel", "crash", "interval", "forget", "help", "prove", "unbond"};
   for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
     if (strcmp(word, names[i]) == 0) return true;
   }

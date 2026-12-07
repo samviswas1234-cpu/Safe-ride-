@@ -32,6 +32,11 @@ bool bleRxDropped();
 // Main loop: next connection event (BLE_EVT_*), false when none.
 bool blePopEvent(uint8_t *ev);
 
+// Main loop: forget all bonded phones and disconnect the current one. Call right after sending the
+// ack; the work is deferred (non-blocking) until blePump() has flushed that ack. New bonds are
+// only possible in the pairing window after the next boot.
+void bleUnbondAll();
+
 // True if the command word (lower case) may be used over Bluetooth.
 bool bleAllowedCommand(const char *word);
 

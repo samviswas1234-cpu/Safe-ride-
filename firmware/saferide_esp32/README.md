@@ -1,4 +1,4 @@
-# SafeRide ESP32 firmware 2.2.0
+# SafeRide ESP32 firmware 2.3.0
 
 ESP32 DevKit + NEO-6M GPS + I2C OLED (+ optional MPU-6050). Prints one JSON line per second on
 USB serial (115200 baud), shows status on the OLED, and can upload to the Convex backend over
@@ -91,12 +91,12 @@ before the firmware starts; the parser ignores them.
 ## Serial protocol
 
 One JSON object per line, terminated by `\n`, header
-`{"device":"SafeRide-ESP32","fw":"2.2.0","type":...`. Lines are the same as on the UNO
+`{"device":"SafeRide-ESP32","fw":"2.3.0","type":...`. Lines are the same as on the UNO
 (`status`, `gps`, `diag`, `event`, `ack`), plus a `config` line and some new `status` values and
 `diag` fields. See `scripts/protocol/` for the parser and its tests.
 
 ```
-{"device":"SafeRide-ESP32","fw":"2.2.0","type":"status","status":"boot"}
+{"device":"SafeRide-ESP32","fw":"2.3.0","type":"status","status":"boot"}
 {"type":"gps","fix":true,"lat":8.764200,"lon":78.134800,"speed_kmph":0.8,"satellites":7,"sats_view":11,"hdop":1.2,"age_ms":450}
 {"type":"diag","event":"periodic","oled":"ok","imu":"none","gps_chars":5230,"gps_ok":41,"gps_bad":0,"uptime_s":60,"free_ram":187000,"wifi":"connected","rssi":-58,"cloud":"ready","uploads_ok":11,"uploads_failed":0,"last_http":200}
 {"type":"config","ssid":"MyWifi","url":"https://happy-animal-123.convex.site","interval":30,"cloud":"on","token_set":true,"pass_set":true}
@@ -156,6 +156,7 @@ URLs keep their case.
 | `config` (or `config()`) | ack, then a `config` line: `ssid`, `url`, `interval`, `cloud` ("on"/"off"), `token_set`, `pass_set` |
 | `forget` | erase everything saved (NVS namespace `saferide`) and disconnect Wi-Fi |
 | `prove(<nonce>)` | 2.2.0+. Prove that this board holds its upload token: ack, then `{"type":"proof","proof":"<64 hex>"}`. Nonce: 8..64 lowercase hex characters. Errors: `ok:false "no token set"`, `"nonce must be 8..64 hex characters"`. See "Bluetooth link check" below |
+| `unbond` (or `unbond()`) | 2.3.0+. Forget every bonded phone: ack (`"cmd":"unbond"`), then the bonds are deleted and the current BLE link is dropped a moment later (after the ack has been sent). Also works over Bluetooth; this is what the phone app's "Forget device" sends. Afterwards a phone can only pair again in the 120 s pairing window after the next reset |
 
 Settings are stored in flash (`Preferences`, namespace `saferide`) and survive resets. The
 Wi-Fi password and the token are never printed anywhere: not in acks, `config`, `diag` or `help`.
@@ -190,7 +191,7 @@ apps work too:
 - **Commands.** Write the same text as on serial (`status()`, `interval 60`, ...) ending in `\n`,
   at most 200 characters, split across writes however the MTU requires. Replies are the usual `ack`
   lines (also visible on serial). Only these are accepted: `status`, `diag`, `config`, `cancel`,
-  `crash` (a simulated crash, uploaded as a test event), `interval`, `forget`, `help`, `prove`. Everything
+  `crash` (a simulated crash, uploaded as a test event), `interval`, `forget`, `help`, `prove`, `unbond`. Everything
   else, in particular `ssid`, `pass`, `token`, `url`, `cloud`, `sim` and `selftest`, is answered
   with `{"type":"ack","cmd":"<word>","ok":false,"error":"not allowed over bluetooth"}`. Wi-Fi
   credentials and the upload token are therefore never accepted from, or sent over, the air.
@@ -203,6 +204,10 @@ apps work too:
   gets created anyway is deleted again. To pair another phone, reset the board and pair within 2
   minutes. The stack keeps 3 bonds by default (`CONFIG_BT_NIMBLE_MAX_BONDS`); to clear them, flash
   with "Erase All Flash Before Sketch Upload" enabled (this also erases the cloud settings).
+  **A bond made in the pairing window is stored in flash and persists across reboots and power
+  cycles until `unbond` removes it (or the board is reflashed with a full flash erase).** The phone
+  app's "Forget device" sends `unbond` over the bonded link, which deletes all bonds and
+  disconnects; after that, reset the board to open a new 120 s pairing window.
 - **Bluetooth link check.** The advertised name comes from the Bluetooth MAC and says nothing
   about which device record on the server this board is, so the app cannot tell from the name. The
   board therefore answers `prove(<nonce>)` with HMAC-SHA256 of the nonce, keyed with the lowercase hex
