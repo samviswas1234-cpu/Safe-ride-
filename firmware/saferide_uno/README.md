@@ -36,6 +36,10 @@ firmware keeps running over serial.
 3. Tools > Serial Monitor, baud **115200**. You should see a `boot` line, then a
    `gps` line every second (`fix:false` until the GPS locks, usually outdoors).
 
+From the command line: `arduino-cli compile --fqbn arduino:avr:uno firmware/saferide_uno`.
+Build size of 1.2.0 (arduino:avr 1.8.8, 2026-12-07): flash 24 292 of 32 256 bytes (75 %),
+global RAM 1 174 of 2 048 bytes (57 %, 874 left for the stack and locals).
+
 ## Serial protocol
 
 One JSON object per line, terminated by `\n`. Every line starts with the header
