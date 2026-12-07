@@ -3,6 +3,8 @@ import type { MedicalInfo } from "./profile";
 
 /** The rider's cancel window on the device (firmware CRASH_CANCEL_MS). */
 export const CANCEL_WINDOW_S = 10;
+/** A crash report's position older than this is described as "last known", with its age. */
+export const STALE_POSITION_MS = 2 * 60_000;
 /**
  * Wait this long after a crash arrives before alerting: the cancel window plus 5 s for the
  * cancel to reach us over Wi-Fi. A cancel that is later still sends an "all clear".
@@ -74,7 +76,10 @@ export type AlertInfo = {
   longitude: number | null;
   /** Where the position came from: the crash report itself, or the last status before it. */
   positionSource: "event" | "last_status" | null;
-  /** Age of a last_status position at crash time, in ms. */
+  /**
+   * Age of the position at crash time, in ms: for last_status, how long before the crash it
+   * arrived; for event, how old the device's fix was (null when the device did not say).
+   */
   positionAgeMs: number | null;
   speedBefore: number | null;
   speedAfter: number | null;
@@ -130,7 +135,8 @@ export function alertMessage(a: AlertInfo): { subject: string; lines: string[] }
     ];
   if (a.latitude !== null && a.longitude !== null) {
     const what = sos ? "SOS" : "crash";
-    const where = a.positionSource === "event"
+    const fresh = a.positionSource === "event" && (a.positionAgeMs ?? 0) <= STALE_POSITION_MS;
+    const where = fresh
       ? `from the ${sos ? "rider's phone" : "crash report"}`
       : `last known position, ${Math.max(1, Math.round((a.positionAgeMs ?? 0) / 60_000))} min before the ${what}`;
     lines.push(`Location (${where}): ${mapsLink(a.latitude, a.longitude)}`);

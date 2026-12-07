@@ -281,7 +281,8 @@ export const alertPayload = internalQuery({
     let latitude = event?.latitude ?? null;
     let longitude = event?.longitude ?? null;
     let positionSource: AlertInfo["positionSource"] = latitude !== null && longitude !== null ? "event" : null;
-    let positionAgeMs: number | null = null;
+    // A device that reports how old its fix was (UNO 1.3.0+) lets the alert say so.
+    let positionAgeMs: number | null = positionSource === "event" ? event?.positionAgeMs ?? null : null;
     if ((args.kind === "crash" || args.kind === "sos") && positionSource === null) {
       // No fix in the crash report: fall back to the last known position, if it is recent.
       const s = await ctx.db.query("deviceStatus").withIndex("by_device", (q) => q.eq("deviceId", device._id)).unique();
@@ -296,7 +297,8 @@ export const alertPayload = internalQuery({
       info: {
         kind: args.kind,
         deviceName: device.displayName,
-        at: event?.createdAt ?? Date.now(),
+        // GPS time of the crash when the device sent one, else when it arrived.
+        at: event?.deviceTime ?? event?.createdAt ?? Date.now(),
         latitude,
         longitude,
         positionSource,

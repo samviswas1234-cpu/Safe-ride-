@@ -72,6 +72,14 @@ export const status = query({
       fix_age_ms: s.fixAgeMs ?? null,
       firmware_version: s.firmwareVersion ?? null,
       received_at: s.receivedAt,
+      // ESP32-CAM health (null until the camera board reports it).
+      cam_state: s.camState ?? null,
+      sd_state: s.sdState ?? null,
+      sd_free_mb: s.sdFreeMb ?? null,
+      last_segment_ago_s: s.lastSegmentAgoS ?? null,
+      uno_link: s.unoLink ?? null,
+      cam_fw: s.camFw ?? null,
+      health_at: s.healthAt ?? null,
     };
   },
 });

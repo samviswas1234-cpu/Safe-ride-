@@ -18,6 +18,7 @@ import type * as events from "../events.js";
 import type * as http from "../http.js";
 import type * as lib_alerts from "../lib/alerts.js";
 import type * as lib_claim from "../lib/claim.js";
+import type * as lib_clip from "../lib/clip.js";
 import type * as lib_device from "../lib/device.js";
 import type * as lib_deviceToken from "../lib/deviceToken.js";
 import type * as lib_hash from "../lib/hash.js";
@@ -51,6 +52,7 @@ declare const fullApi: ApiFromModules<{
   http: typeof http;
   "lib/alerts": typeof lib_alerts;
   "lib/claim": typeof lib_claim;
+  "lib/clip": typeof lib_clip;
   "lib/device": typeof lib_device;
   "lib/deviceToken": typeof lib_deviceToken;
   "lib/hash": typeof lib_hash;

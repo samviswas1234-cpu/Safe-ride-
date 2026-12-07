@@ -44,11 +44,15 @@ export async function reportForOwner(
       .withIndex("by_device_event_created", (q) =>
         q.eq("deviceId", device._id).eq("deviceEventId", ev.id).gte("createdAt", now - DUPLICATE_WINDOW_MS))
       .collect();
-    const first = recent.find((e) =>
-      e.eventType === "crash" && e.source === ev.source &&
-      same(e.latitude, ev.latitude) && same(e.longitude, ev.longitude) &&
-      same(e.speedBefore, ev.speedBefore) && same(e.speedAfter, ev.speedAfter) && same(e.peakG, ev.peakG)
-    );
+    // With a boot counter (UNO 1.3.0+), (boot, id) names the crash, so a repeat is recognised
+    // directly. Without one, fall back to comparing the readings.
+    const first = ev.boot !== null
+      ? recent.find((e) => e.eventType === "crash" && e.bootId === ev.boot)
+      : recent.find((e) =>
+        e.eventType === "crash" && e.bootId === undefined && e.source === ev.source &&
+        same(e.latitude, ev.latitude) && same(e.longitude, ev.longitude) &&
+        same(e.speedBefore, ev.speedBefore) && same(e.speedAfter, ev.speedAfter) && same(e.peakG, ev.peakG)
+      );
     if (first) return { success: true as const, event_id: first._id as string, duplicate: true as const };
 
     // Alert only if there is someone to alert, the crash is real, and this device has not
@@ -79,6 +83,9 @@ export async function reportForOwner(
       speedBefore: ev.speedBefore ?? undefined,
       speedAfter: ev.speedAfter ?? undefined,
       peakG: ev.peakG ?? undefined,
+      bootId: ev.boot ?? undefined,
+      positionAgeMs: ev.fixAgeMs ?? undefined,
+      deviceTime: ev.deviceTime ?? undefined,
       alertScheduled: alert ? true : undefined,
       createdAt: now,
     });
@@ -101,7 +108,11 @@ export async function reportForOwner(
   const open = await ctx.db.query("emergencyEvents")
     .withIndex("by_device_event_created", (q) => q.eq("deviceId", device._id).eq("deviceEventId", ev.id))
     .order("desc")
-    .filter((q) => q.eq(q.field("eventType"), "crash"))
+    .filter((q) =>
+      ev.boot === null
+        ? q.eq(q.field("eventType"), "crash")
+        : q.and(q.eq(q.field("eventType"), "crash"), q.eq(q.field("bootId"), ev.boot))
+    )
     .first();
   if (!open) return fail("No matching crash to cancel.");
   if (open.cancelledAt !== undefined) {

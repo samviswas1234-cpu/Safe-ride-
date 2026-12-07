@@ -90,6 +90,9 @@ Base URL: the deployment's `.convex.site` address.
 | --- | --- | --- |
 | `POST /device/telemetry` | one firmware `gps` line | `{success:true, received_at, fix, stored_history}` |
 | `POST /device/event` | one firmware `event` line | `{success:true, event_id}`, plus `duplicate:true` for a repeat, or `alert_suppressed:true` when the crash was stored but not alerted (see Crash alerts) |
+| `POST /device/clip-url` | `{boot, id}` of a crash | `{success:true, upload_url}` (see Crash clips) |
+| `POST /device/clip` | `{boot, id, storage_id, bytes, seq?, offset_ms?}` | `{success:true, event_id}`, plus `duplicate:true` when that file is already attached |
+| `POST /device/health` | ESP32-CAM health: `{type:"health", cam, sd, sd_free_mb, last_segment_ago_s, uno_link, fw}` | `{success:true, received_at}` |
 
 Every request needs the headers `Authorization: Bearer <token>` and `Content-Type: application/json`. Bodies over 2 KB are refused. The response is JSON in the same `{success, error}` shape as the mutations:
 
@@ -99,10 +102,31 @@ Every request needs the headers `Authorization: Bearer <token>` and `Content-Typ
 | 400 | Invalid body (the same validation errors as below) | Drops it |
 | 401 | `Invalid device token.` (missing, malformed, unknown or revoked) | Backs off |
 | 403 | `This device is inactive.` or `This device is not linked to an account yet.` | Backs off |
+| 409 | `This crash already has a clip.` | Marks the clip as saved |
 | 413 | `Request body is too large.` | Drops it |
-| 429 | `Too many requests.` (telemetry or events more than once a second per device, each counted separately) | Retries later |
+| 429 | `Too many requests.` (telemetry or events more than once a second per device, each counted separately; health more than once per 10 s; an upload URL for the same crash more than once per 10 s) | Retries later |
 
 The server stamps the arrival time as the reading's time. The firmware therefore never queues old telemetry; it only retries events. An event refused with 429 stores nothing, so its retry is not a duplicate.
+
+## Crash clips (ESP32-CAM)
+
+The ESP32-CAM records 30 s video segments to its SD card all the time. When the UNO reports a crash, the CAM keeps the segment that was recording and uploads it once it is on the rider's phone hotspot. Only that one segment is uploaded (about 9 MB at VGA). The upload goes straight into Convex file storage, in three steps, all with the device token:
+
+1. `POST /device/clip-url {boot, id}`: the crash must be this device's, at most **7 days** old, and have no clip yet. Returns a one-off `upload_url`. Errors: `No matching crash.`, `Crash is too old for a clip.` (400), `This crash already has a clip.` (409), `Too many requests.` (429; at most once per 10 s per crash).
+2. `POST <upload_url>` with the AVI file as the body and `Content-Type: video/x-msvideo`. Convex answers `{storageId}`.
+3. `POST /device/clip {boot, id, storage_id, bytes, seq?, offset_ms?}`: attaches the file to the crash. `bytes` must equal the stored size, at most 20 MB, and step 1 must have been done for that crash. A refused attach deletes the uploaded file at once. Errors: `Invalid storage_id.`, `Upload not found.`, `No matching crash.`, `No upload was started for this crash.`, `Clip is too large.`, `Clip size does not match.` (400), `This crash already has a clip.` (409). Repeating a successful attach (its reply was lost) answers `duplicate:true`.
+
+`offset_ms` is where in the segment the crash happened. `boot` is the UNO's boot counter (firmware 1.3.0+); with `id` it names one crash.
+
+**Who can see it.** Only the owner, with `events.clipUrl`. Alerts to contacts never carry the clip or a link to it. The owner can delete it with `events.deleteClip`; the event stays.
+
+**How long.** A clip is deleted 30 days after upload (`crons.pruneClips`), or when the device is released. Uploads that were never attached are deleted after 2 hours (`crons.pruneOrphanClips`).
+
+**Quota.** The Free and Starter plans include 1 GB of file storage (backups count towards it too) and 1 GB of data egress a month; Free is a hard cap, Starter bills beyond it ($0.033 per extra GB-month of storage). Uploads are not egress; the owner watching a clip is. At about 9 MB per clip kept for 30 days, 1 GB holds about 110 clips, and 1 GB of egress is about 110 viewings a month. A few real crashes a month fit easily. Heavy testing with `crash()` (each test crash also gets a clip) can fill it: delete test clips with `events.deleteClip`, or add a per-device clip cap if that becomes a problem. Checked 2026-12-07 against [Limits](https://docs.convex.dev/production/state/limits) and [Pricing](https://www.convex.dev/pricing).
+
+## ESP32-CAM health
+
+The CAM posts `{type:"health", cam:"ok"|"error", sd:"ok"|"missing"|"full"|"write_error", sd_free_mb, last_segment_ago_s (or null), uno_link (bool), fw}` to `/device/health` every 60 s and on change, at most once per 10 s. It is stored on the device's `deviceStatus` row (GPS fields untouched) and returned by `devices.status` as `cam_state`, `sd_state`, `sd_free_mb`, `last_segment_ago_s`, `uno_link`, `cam_fw` and `health_at`. Validation errors include `health must be an object.`, `Only reports of type "health" are accepted.`, `Invalid cam.`, `Invalid sd.`, `uno_link must be true or false.` and `Invalid fw.`.
 
 ## Several devices, and forgetting one
 
@@ -113,7 +137,7 @@ An account can own more than one device. `devices.list` returns all of them (old
 - revokes the upload tokens (a token left on the hardware can no longer post);
 - deletes unused pairing codes, the emergency contacts and the last position.
 
-Right after, in the background (bounded, `crons.purgeDevice`), it deletes the GPS history, the events and the alert log up to the moment of release. `admin:releaseDevice` does exactly the same, so the next owner never inherits the previous one's contacts, locations or crash history.
+Right after, in the background (bounded, `crons.purgeDevice`), it deletes the GPS history, the events with their crash clips and the alert log up to the moment of release. `admin:releaseDevice` does exactly the same, so the next owner never inherits the previous one's contacts, locations or crash history.
 
 ## Checking that a Bluetooth device is the account's device
 
@@ -133,7 +157,7 @@ When a real crash arrives (not a simulated one), every **active** emergency cont
 
 A device can have at most **3 alerted real crashes per 10 minutes**. Further crashes are stored as usual but nobody is alerted, and `events.report` (and `/device/event`) answer with `alert_suppressed:true`. This stops a faulty sensor from calling the contacts over and over. Simulated crashes, crashes with no active contact and repeats of the same crash (the Wi-Fi and phone paths) do not use up the cap. `events.sendNow` is the owner's own action and is not capped.
 
-The alert contains the time, a Google Maps link and the speeds and impact, and, for crashes and SOS only, the rider's **Medical info** (see below). Test messages and all-clears never carry it. The location comes from the crash report; if that had no GPS fix, it uses the last known position, when it is under 30 minutes old.
+The alert contains the time, a Google Maps link and the speeds and impact, and, for crashes and SOS only, the rider's **Medical info** (see below). Test messages and all-clears never carry it. The location comes from the crash report; if that had no GPS fix, it uses the last known position, when it is under 30 minutes old. When the crash report says its fix was more than 2 minutes old (`fix_age_ms`, UNO 1.3.0+), the alert calls it the "last known position, N min before the crash". The alert time is the crash's GPS time (`utc`) when the device sent one, else the arrival time.
 
 **Medical info.** The owner keeps one emergency profile per account with `profile.save`: name, blood group, allergies, conditions, medications and notes (and a date of birth, which is never sent). Crash and SOS alerts show the non-empty fields in a "Medical info" section (escaped in the email). It belongs to the account, not the device, so releasing a device keeps it.
 
@@ -185,7 +209,7 @@ Public functions need a signed-in Clerk user. Mutations never throw for expected
 | `devices.release` (mutation) | `deviceId` | `{success:true}` | `Sign in first.`, `Device not found.` |
 | `devices.linkChallenge` (mutation) | `deviceId` | `{success:true, nonce, expires_at}` | `Sign in first.`, `Device not found.`, `This device is inactive.`, `This device has no upload token, so it cannot prove its identity. Provision it first.` |
 | `devices.verifyLink` (mutation) | `deviceId`, `proof` (64 hex characters) | `{success:true, device_id, verified:true}` | `Sign in first.`, `Device not found.`, `Proof must be 64 hex characters.`, `Ask for a new challenge first.`, `That Bluetooth device could not prove it is this device.` |
-| `devices.status` (query) | `deviceId` | `{fix, latitude, longitude, speed_kmph, satellites, hdop, fix_age_ms, firmware_version, received_at}` or `null` | none |
+| `devices.status` (query) | `deviceId` | `{fix, latitude, longitude, speed_kmph, satellites, hdop, fix_age_ms, firmware_version, received_at, cam_state, sd_state, sd_free_mb, last_segment_ago_s, uno_link, cam_fw, health_at}` or `null`; the ESP32-CAM fields are `null` until it reports health | none |
 | `devices.claim` (mutation) | `code` (32 hex characters, case and spaces ignored) | `{success:true, device_id, display_name}` | `Sign in first.`, `Too many failed attempts. Wait 15 minutes and try again.`, `Enter the 32-character pairing code.`, `Pairing code is invalid, expired, or already used.`, `This device is already linked to an account or is inactive. Contact the project owner.` |
 | `devices.updateSettings` (mutation) | `deviceId`, `storeHistory?`, `historyRetentionDays?` | `{success:true}` | `Sign in first.`, `Device not found.`, `Retention must be a whole number of days from 1 to 90.` |
 | `telemetry.ingest` (mutation) | `deviceId`, `telemetry` (one firmware `gps` line), `capturedAt?` (ms) | `{success:true, received_at (ms since the epoch, a number), fix, stored_history}` | `Sign in first.`, `Device not found.`, `This device is inactive.`, `Reading is too old to store.`, plus the validation errors below |
@@ -200,7 +224,10 @@ Public functions need a signed-in Clerk user. Mutations never throw for expected
 | `alerts.deliveries` (query) | `deviceId`, `limit?` (1-100, default 20) | newest first: `{kind, channel, contact_id, event_id, ok, error, at}` | none |
 | `profile.get` (query) | none | `null` if never saved or signed out, else `{full_name, blood_group, allergies, conditions, medications, emergency_notes, date_of_birth, updated_at}` (`""` for unset text, `date_of_birth` is `null` when unset) | none |
 | `profile.save` (mutation) | `fullName?`, `bloodGroup?`, `allergies?`, `conditions?`, `medications?`, `emergencyNotes?`, `dateOfBirth?` (strings; omitted keeps the value, `""` clears it) | `{success:true, updated_at}` | `Sign in first.`, `Full name is too long (max 80 characters).`, `Allergies`, `Conditions` and `Medications` the same with 300, `Emergency notes ...` with 500, `Blood group must be one of A+, A-, B+, B-, AB+, AB-, O+, O-, Unknown.`, `Date of birth must be a past date as YYYY-MM-DD.` |
-| `events.recent` (query) | `deviceId`, `limit?` (1-50, default 10) | newest first: `{id, event_type, event_status, source, device_event_id, latitude, longitude, speed_before, speed_after, peak_g, cancelled_at, created_at}` | none |
+| `events.recent` (query) | `deviceId`, `limit?` (1-50, default 10) | newest first: `{id, event_type, event_status, source, device_event_id, boot_id, latitude, longitude, position_age_ms, device_time, speed_before, speed_after, peak_g, cancelled_at, acknowledged_at, has_clip, clip_bytes, clip_uploaded_at, clip_requested_at, created_at}` | none |
+| `events.acknowledge` (mutation) | `eventId` | `{success:true, acknowledged_at}`; if it was already acknowledged, the first `acknowledged_at` with `duplicate:true` | `Sign in first.`, `Event not found.` |
+| `events.clipUrl` (query) | `eventId` | `{url, bytes, uploaded_at, expires_at}` for the owner's event with a clip, else `null`. The URL is a Convex storage link: do not pass it on | none |
+| `events.deleteClip` (mutation) | `eventId` | `{success:true}` | `Sign in first.`, `Event not found.`, `This event has no clip.` |
 | `events.sos` (mutation) | `deviceId`, `latitude?`, `longitude?` (the phone's position, both or neither) | `{success:true, event_id}`, plus `duplicate:true` for a press within 60 s of the last, or `no_contacts:true` when nobody can be alerted | `Sign in first.`, `Device not found.`, `This device is inactive.`, `Invalid latitude.`, `Invalid longitude.`, `latitude and longitude must be given together.` |
 | `events.sendNow` (mutation) | `deviceId`, `eventId` (a detected crash) | `{success:true, event_id}` | `Sign in first.`, `Device not found.`, `Crash not found.`, `Simulated crashes never alert anyone.`, `This crash was cancelled.`, `Add and confirm an emergency contact first.` |
 
@@ -209,9 +236,9 @@ SOS is stored as `event_type:"sos"`, `event_status:"confirmed"`, `source:"app"`.
 Notes:
 - Failed pairing attempts are counted per user: at most 5 per 15 minutes. After that, even the right code is refused. "Already linked or inactive" does not count as a failure and leaves the code usable.
 - Telemetry: only `type:"gps"` is accepted. Simulated readings (`sim:true`) are refused. A fix older than 2000 ms is stored as `fix:false` with no coordinates. A reading whose `capturedAt` is more than 5 s old is refused, so a queued reading replayed after a reconnect never looks current. Validation errors include `telemetry must be an object.`, `Only telemetry of type "gps" is accepted.`, `Simulated readings are not stored.`, `fix must be true or false.`, `Invalid lat.` and `Invalid lon.`.
-- Events: a crash is stored as `detected`, or as `test` when its source is `simulated`. `crash_cancelled` cancels the newest crash with the same device event id: a real crash becomes `cancelled`, a simulated one stays `test`. Both get `cancelled_at`.
+- Events: a crash is stored as `detected`, or as `test` when its source is `simulated`. `crash_cancelled` cancels the newest crash with the same device event id (and the same `boot`, when given): a real crash becomes `cancelled`, a simulated one stays `test`. Both get `cancelled_at`. UNO 1.3.0 adds optional `boot` (0-65535), `fix_age_ms` and `utc` (`YYYY-MM-DDTHH:MM:SSZ`); a `utc` more than 30 days in the past or 10 minutes in the future is ignored (a GPS without a date fix), a malformed one is refused (`Invalid utc.`).
 - Profile text is trimmed and stripped of control characters (line breaks stay in the multi-line fields). Only the signed-in owner can read or change their profile.
-- Repeats: the same crash can arrive from the device over Wi-Fi and from the owner's phone or laptop forwarding the same line. A crash with the same device, `id`, source and readings (speeds, `peak_g`, position) within 10 minutes of the first returns the first event with `duplicate:true` and schedules no second alert. A repeated cancel within 10 minutes of the first does the same, and sends no second all-clear. The `id` restarts at 0 on every boot, so a new crash that reuses an id but has different readings is still recorded. Validation errors include `event must be an object.`, `Only events of type "event" are accepted.`, `id must be an integer from 0 to 65535.` and `Invalid source.`.
+- Repeats: the same crash can arrive from the device over Wi-Fi and from the owner's phone or laptop forwarding the same line. A crash with the same device, `id`, source and readings (speeds, `peak_g`, position) within 10 minutes of the first returns the first event with `duplicate:true` and schedules no second alert. A repeated cancel within 10 minutes of the first does the same, and sends no second all-clear. The `id` restarts at 0 on every boot, so a new crash that reuses an id but has different readings is still recorded. When the crash carries a `boot` counter (UNO 1.3.0+), a repeat is matched by device, `boot` and `id` alone, so the same crash forwarded with slightly different readings is still one event, and the same `id` after a reboot is always a new crash. Validation errors include `event must be an object.`, `Only events of type "event" are accepted.`, `id must be an integer from 0 to 65535.` and `Invalid source.`.
 - The latest state is kept in `deviceStatus`, one row per device, overwritten on every line. Its `received_at` is the last contact time.
 
 ## History and retention
@@ -231,6 +258,7 @@ Off by default. The owner turns it on with `devices.updateSettings` (the app's d
 - Releasing a device (by the owner or an admin) wipes the owner's contacts, last position, history, events and alert log, so the next owner inherits none of it. The medical profile belongs to the account and stays.
 - The medical profile is read only by its owner and is sent only to that owner's confirmed contacts, in crash and SOS alerts.
 - `admin:*`, `deviceApi:*` and `alertsSend:*` functions are internal and cannot be called from a browser.
+- Crash clips are readable only by the owner (`events.clipUrl`), are never sent to contacts, and are deleted after 30 days, on `events.deleteClip`, or when the device is released.
 - Upload tokens are stored only as SHA-256 hashes, and the firmware never prints them. A token only lets a device add data to its owner's account. It cannot read anything.
 
 ## Crons
@@ -241,6 +269,8 @@ Off by default. The owner turns it on with `devices.updateSettings` (the app's d
 | `prune attempts and claim codes` | hourly, minute 17 | Delete `pairingAttempts` older than 1 day, and claim codes expired or used more than 30 days ago. |
 | `prune alert invitations and logs` | hourly, minute 41 | Delete expired contact invitations, invitation counters older than a day, and alert deliveries older than 90 days. |
 | `prune revoked upload tokens` | daily, 03:30 | Delete upload tokens revoked more than 30 days ago. Reschedules itself while more remain. |
+| `prune crash clips` | daily, 03:45 | Delete crash clips uploaded more than 30 days ago (the events stay). Reschedules itself while more remain. |
+| `prune unattached clip uploads` | hourly, minute 53 | Delete stored files older than 2 hours that no event references (uploads whose attach never arrived). Pages through file storage. |
 
 ## Tests
 
