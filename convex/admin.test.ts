@@ -44,8 +44,9 @@ describe("admin", () => {
   test("issueClaimCode honours ttlMinutes and refuses owned, inactive or unknown devices", async () => {
     await t.mutation(internal.admin.createDevice, { deviceCode: "SR-A" });
     const before = Date.now();
-    const issued = await t.mutation(internal.admin.issueClaimCode, { deviceCode: "SR-A", ttlMinutes: 1 });
-    expect(issued.expires_at).toBeLessThan(before + 2 * 60_000);
+    const issued = await t.mutation(internal.admin.issueClaimCode, { deviceCode: "SR-A", ttlMinutes: 10 });
+    expect(issued.expires_at).toBeLessThan(before + 11 * 60_000);
+    expect(issued.expires_at).toBeGreaterThanOrEqual(before + 10 * 60_000);
 
     await t.mutation(internal.admin.setDeviceActive, { deviceCode: "SR-A", isActive: false });
     await expect(t.mutation(internal.admin.issueClaimCode, { deviceCode: "SR-A" })).rejects.toThrow("inactive");
@@ -90,5 +91,47 @@ describe("admin", () => {
     expect(r).toMatchObject({ success: true, fix: true });
     expect(await t.mutation(internal.admin.ingestForOwner, { ownerId: "user_dave", deviceId: id, telemetry: GPS }))
       .toEqual({ success: false, error: "Device not found." });
+  });
+});
+
+describe("admin.issueClaimCode limits", () => {
+  const MIN = 5 * 60_000;
+  const MAX = 43200 * 60_000;
+
+  test("ttlMinutes is clamped to 5 minutes..30 days", async () => {
+    await t.mutation(internal.admin.createDevice, { deviceCode: "SR-A" });
+    const at = async (ttlMinutes: number) => {
+      const before = Date.now();
+      const r = await t.mutation(internal.admin.issueClaimCode, { deviceCode: "SR-A", ttlMinutes });
+      return r.expires_at - before;
+    };
+    for (const tiny of [1, 0, -50]) expect(await at(tiny)).toBeGreaterThanOrEqual(MIN);
+    expect(await at(0)).toBeLessThan(MIN + 5_000);
+    expect(await at(10_000_000)).toBeLessThanOrEqual(MAX + 5_000);
+    expect(await at(10_000_000)).toBeGreaterThanOrEqual(MAX);
+    expect(await at(60)).toBeLessThan(60 * 60_000 + 5_000); // in range: unchanged
+  });
+
+  test("a new code replaces earlier unused ones, which then stop working", async () => {
+    const id = await t.mutation(internal.admin.createDevice, { deviceCode: "SR-A" });
+    const first = await t.mutation(internal.admin.issueClaimCode, { deviceCode: "SR-A" });
+    const second = await t.mutation(internal.admin.issueClaimCode, { deviceCode: "SR-A" });
+    const rows = await codes();
+    expect(rows.map((r) => r.codeHash)).toEqual([sha(second.code)]);
+    expect((await alice().mutation(api.devices.claim, { code: first.code })).success).toBe(false);
+    expect(await alice().mutation(api.devices.claim, { code: second.code })).toMatchObject({ success: true, device_id: id });
+  });
+
+  test("codes for other devices, and used codes, are kept", async () => {
+    await t.mutation(internal.admin.createDevice, { deviceCode: "SR-A" });
+    await t.mutation(internal.admin.createDevice, { deviceCode: "SR-B" });
+    const b = await t.mutation(internal.admin.issueClaimCode, { deviceCode: "SR-B" });
+    const a = await t.mutation(internal.admin.issueClaimCode, { deviceCode: "SR-A" });
+    // Simulate a used code on A, then issue another: the used one stays as history.
+    await t.run(async (ctx) => {
+      for (const r of await ctx.db.query("claimCodes").collect()) if (r.codeHash === sha(a.code)) await ctx.db.patch(r._id, { usedAt: Date.now() });
+    });
+    const a2 = await t.mutation(internal.admin.issueClaimCode, { deviceCode: "SR-A" });
+    expect((await codes()).map((r) => r.codeHash).sort()).toEqual([sha(a.code), sha(a2.code), sha(b.code)].sort());
   });
 });

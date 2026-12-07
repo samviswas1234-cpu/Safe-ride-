@@ -9,6 +9,9 @@ import { ingestForOwner as ingestHelper } from "./lib/ingest";
 import { releaseDeviceData } from "./lib/release";
 
 const DEFAULT_CODE_TTL_MINUTES = 7 * 24 * 60;
+/** A pairing code lives 5 minutes to 30 days; a label printed on a box needs the long end. */
+export const MIN_CODE_TTL_MINUTES = 5;
+export const MAX_CODE_TTL_MINUTES = 30 * 24 * 60;
 
 /** Create a device (idempotent on deviceCode). Returns its id. */
 export const createDevice = internalMutation({
@@ -38,7 +41,8 @@ async function deviceByCode(ctx: Pick<QueryCtx, "db">, deviceCode: string) {
 
 /**
  * Issue a one-time pairing code (16 random bytes as hex). Returns the code once; only its
- * SHA-256 hash is stored. Refuses owned or inactive devices.
+ * SHA-256 hash is stored. Refuses owned or inactive devices. `ttlMinutes` is clamped to
+ * 5 minutes..30 days. Earlier unused codes for the device are deleted.
  */
 export const issueClaimCode = internalMutation({
   args: { deviceCode: v.string(), ttlMinutes: v.optional(v.number()) },
@@ -47,7 +51,12 @@ export const issueClaimCode = internalMutation({
     if (device.ownerId !== undefined) throw new Error("Device is already linked to an account.");
     if (!device.isActive) throw new Error("Device is inactive.");
     const now = Date.now();
-    const expiresAt = now + (args.ttlMinutes ?? DEFAULT_CODE_TTL_MINUTES) * 60_000;
+    const ttl = Number.isFinite(args.ttlMinutes) ? (args.ttlMinutes as number) : DEFAULT_CODE_TTL_MINUTES;
+    const expiresAt = now + Math.min(Math.max(ttl, MIN_CODE_TTL_MINUTES), MAX_CODE_TTL_MINUTES) * 60_000;
+    // A new code replaces the earlier unused ones, so a lost or reprinted label cannot be
+    // used to claim the device later. Used codes stay (history; the cron prunes them).
+    const earlier = await ctx.db.query("claimCodes").withIndex("by_device", (q) => q.eq("deviceId", device._id)).collect();
+    for (const row of earlier) if (row.usedAt === undefined) await ctx.db.delete(row._id);
     const code = randomHex(16);
     await ctx.db.insert("claimCodes", {
       deviceId: device._id,
