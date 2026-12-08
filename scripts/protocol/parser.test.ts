@@ -160,6 +160,7 @@ test("crash event: valid", () => {
   expect(m).toStrictEqual({
     type: "event", event: "crash", device: "SafeRide-ESP32", fw: "2.0.0", id: 3, source: "gps_decel",
     speed_before: 62.5, speed_after: 1.2, peak_g: null, lat: 8.7642, lon: 78.1348,
+    fix_age_ms: null, utc: null, boot: null,
   });
 });
 
@@ -201,7 +202,7 @@ test("crash event: invalid", () => {
 
 test("crash_cancelled event", () => {
   const m = parse(line('"type":"event","event":"crash_cancelled","id":3'));
-  expect(m).toStrictEqual({ type: "event", event: "crash_cancelled", device: "SafeRide-ESP32", fw: "2.0.0", id: 3 });
+  expect(m).toStrictEqual({ type: "event", event: "crash_cancelled", device: "SafeRide-ESP32", fw: "2.0.0", id: 3, boot: null });
   rejected(line('"type":"event","event":"crash_cancelled"'));
   rejected(line('"type":"event","event":"crash_cancelled","id":70000'));
   rejected(line('"type":"event"'));
@@ -275,4 +276,114 @@ test("unbond command and its ack", () => {
   expect(parse(line('"type":"ack","cmd":"unbond","ok":true'))).toStrictEqual({
     type: "ack", device: "SafeRide-ESP32", fw: "2.0.0", cmd: "unbond", ok: true, error: null, info: null,
   });
+});
+
+// ---------------------------------------------------------- UNO 1.3.0 and CAM ---
+const U = '"device":"SafeRide-UNO","fw":"1.3.0"';
+const uno = (rest: string) => `{${U},${rest}}`;
+const UNO_GPS =
+  '"type":"gps","fix":true,"lat":9.14644,"lon":77.83164,"speed_kmph":32.4,"satellites":7,"sats_view":11,"hdop":1.2,"age_ms":450,"utc":"2026-12-07T16:20:31Z"';
+const UNO_CRASH =
+  '"type":"event","event":"crash","id":3,"boot":42,"source":"gps_decel","speed_before":40.0,"speed_after":0.0,"peak_g":null,"lat":9.14644,"lon":77.83164,"fix_age_ms":800,"utc":"2026-12-07T16:20:31Z"';
+
+test("UNO 1.3.0 gps line carries utc", () => {
+  const m = parse(uno(UNO_GPS));
+  assert(m?.type === "gps" && m.fix);
+  expect(m.device).toStrictEqual("SafeRide-UNO");
+  expect(m.utc).toStrictEqual("2026-12-07T16:20:31Z");
+  const noFix = parse(uno('"type":"gps","fix":false,"satellites":0,"sats_view":null,"hdop":null,"age_ms":null,"utc":null'));
+  assert(noFix?.type === "gps" && !noFix.fix);
+  expect(noFix.utc).toStrictEqual(null);
+});
+
+test("UNO 1.3.0 crash and crash_cancelled lines", () => {
+  const m = parse(uno(UNO_CRASH));
+  assert(m?.type === "event" && m.event === "crash");
+  expect(m.boot).toStrictEqual(42);
+  expect(m.fix_age_ms).toStrictEqual(800);
+  expect(m.utc).toStrictEqual("2026-12-07T16:20:31Z");
+  expect(m.lat).toStrictEqual(9.14644);
+  // Stale fix: position null, age kept. No fix ever: position and age null. Simulated: utc null.
+  const stale = parse(uno(UNO_CRASH.replace('"lat":9.14644,"lon":77.83164', '"lat":null,"lon":null').replace('"fix_age_ms":800', '"fix_age_ms":400000')));
+  assert(stale?.type === "event" && stale.event === "crash");
+  expect([stale.lat, stale.lon, stale.fix_age_ms]).toStrictEqual([null, null, 400000]);
+  const never = parse(uno(UNO_CRASH.replace('"lat":9.14644,"lon":77.83164', '"lat":null,"lon":null').replace('"fix_age_ms":800', '"fix_age_ms":null').replace('"utc":"2026-12-07T16:20:31Z"', '"utc":null')));
+  assert(never?.type === "event" && never.event === "crash");
+  expect([never.fix_age_ms, never.utc]).toStrictEqual([null, null]);
+  const c = parse(uno('"type":"event","event":"crash_cancelled","id":3,"boot":42'));
+  assert(c?.type === "event" && c.event === "crash_cancelled");
+  expect([c.id, c.boot]).toStrictEqual([3, 42]);
+});
+
+test("older lines still parse and get null for the new fields", () => {
+  const v100 = '{"device":"SafeRide-UNO","fw":"1.0.0","type":"gps","fix":true,"lat":9.1,"lon":77.8,"speed_kmph":3,"satellites":6,"hdop":1.5,"age_ms":100}';
+  const g = parse(v100);
+  assert(g?.type === "gps" && g.fix);
+  expect(g.utc).toStrictEqual(null);
+  const v120 = '{"device":"SafeRide-UNO","fw":"1.2.0","type":"event","event":"crash","id":1,"source":"gps_decel","speed_before":40.0,"speed_after":0.0,"peak_g":null,"lat":9.14644,"lon":77.83164}';
+  const e = parse(v120);
+  assert(e?.type === "event" && e.event === "crash");
+  expect([e.boot, e.fix_age_ms, e.utc]).toStrictEqual([null, null, null]);
+  const esp = '{"device":"SafeRide-ESP32","fw":"2.3.0","type":"event","event":"crash_cancelled","id":2}';
+  const c = parse(esp);
+  assert(c?.type === "event" && c.event === "crash_cancelled");
+  expect(c.boot).toStrictEqual(null);
+  expect(parse('{"device":"SafeRide-ESP32","fw":"2.3.0","type":"ack","cmd":"unbond","ok":true}')?.type).toStrictEqual("ack");
+});
+
+test("bad utc, boot and fix_age_ms are rejected", () => {
+  for (const utc of ['"2026-12-07 16:20:31"', '"2026-12-07T16:20:31"', '"2026-12-07T16:20:31+00:00"', '"2026-13-07T16:20:31Z"', '"2026-12-07T25:20:31Z"', '"2026-02-30T10:00:00Z"', "12345", "true"]) {
+    rejected(uno(UNO_GPS.replace('"utc":"2026-12-07T16:20:31Z"', `"utc":${utc}`)));
+    rejected(uno(UNO_CRASH.replace('"utc":"2026-12-07T16:20:31Z"', `"utc":${utc}`)));
+  }
+  expect(parse(uno(UNO_CRASH.replace('"boot":42', '"boot":0')))?.type).toStrictEqual("event");
+  expect(parse(uno(UNO_CRASH.replace('"boot":42', '"boot":65535')))?.type).toStrictEqual("event");
+  for (const boot of ["65536", "-1", "1.5", '"7"']) {
+    rejected(uno(UNO_CRASH.replace('"boot":42', `"boot":${boot}`)));
+    rejected(uno(`"type":"event","event":"crash_cancelled","id":3,"boot":${boot}`));
+  }
+  for (const age of ["-1", "2147483649", "1.5", '"5"']) rejected(uno(UNO_CRASH.replace('"fix_age_ms":800', `"fix_age_ms":${age}`)));
+  expect(parse(uno(UNO_CRASH.replace('"fix_age_ms":800', '"fix_age_ms":2147483648')))?.type).toStrictEqual("event");
+});
+
+test("CAM status lines", () => {
+  const cam = (rest: string) => `{"device":"SafeRide-CAM","fw":"0.1.0",${rest}}`;
+  for (const status of ["boot", "sd_ok", "sd_missing", "sd_full", "sd_write_error", "cam_ok", "cam_error", "rec_segment", "uno_link_ok", "uno_link_lost", "clip_waiting", "clip_uploading", "clip_saved", "clip_failed", "clip_expired", "wifi_no_ssid"]) {
+    const m = parse(cam(`"type":"status","status":"${status}"`));
+    assert(m?.type === "status", status);
+    expect(m.status).toStrictEqual(status);
+    expect(m.device).toStrictEqual("SafeRide-CAM");
+  }
+  // Extra CAM fields on a status line are ignored.
+  expect(parse(cam('"type":"status","status":"rec_segment","seq":123,"bytes":9123456,"frames":298,"fps":9.9'))?.type).toStrictEqual("status");
+  expect(parse(cam('"type":"status","status":"sd_ok","sd_total_mb":15193,"sd_free_mb":14980'))?.type).toStrictEqual("status");
+  rejected(cam('"type":"status","status":"sd_weird"'));
+});
+
+test("CAM diag line", () => {
+  const D = '{"device":"SafeRide-CAM","fw":"0.1.0","type":"diag","event":"periodic","cam":"ok","sd":"ok","sd_free_mb":14980,"events_mb":27,"rec":"on","uno_link":true,"heap_int":61234,"psram_free":3120000,"wifi":"connected","rssi":-58,"cloud":"ready","ble":"connected","uploads_ok":12,"uploads_failed":0,"last_http":200,"uptime_s":600}';
+  const m = parse(D);
+  assert(m?.type === "diag" && "cam" in m);
+  expect(m.event).toStrictEqual("periodic");
+  expect(m.cam).toStrictEqual("ok");
+  expect(m.sd_free_mb).toStrictEqual(14980);
+  expect(m.uno_link).toStrictEqual(true);
+  expect(m.psram_free).toStrictEqual(3120000);
+  expect(m.rssi).toStrictEqual(-58);
+  expect(m.uptime_s).toStrictEqual(600);
+  // A minimal diag (unconnected, nothing uploaded yet) parses with nulls.
+  const min = parse('{"device":"SafeRide-CAM","fw":"0.1.0","type":"diag","event":"boot","cam":"error","sd":"missing","rec":"off","uno_link":false,"wifi":"no_ssid","rssi":null,"last_http":null}');
+  assert(min?.type === "diag" && "cam" in min);
+  expect([min.cam, min.sd, min.uno_link, min.wifi, min.rssi, min.last_http, min.heap_int]).toStrictEqual(["error", "missing", false, "no_ssid", null, null, null]);
+  rejected(D.replace('"event":"periodic"', '"event":"weird"'));
+  rejected(D.replace('"uno_link":true', '"uno_link":"yes"'));
+  rejected(D.replace('"heap_int":61234', '"heap_int":-5'));
+  rejected(D.replace('"sd_free_mb":14980', '"sd_free_mb":1.5'));
+  rejected(D.replace('"last_http":200', '"last_http":42'));
+  // The UNO/ESP32 diag shape is untouched: it still needs oled and the counters.
+  const unoDiag = '{"device":"SafeRide-UNO","fw":"1.3.0","type":"diag","event":"periodic","oled":"ok","imu":"none","gps_chars":5230,"gps_ok":41,"gps_bad":0,"uptime_s":60,"free_ram":700}';
+  const d = parse(unoDiag);
+  assert(d?.type === "diag" && "oled" in d);
+  expect(d.free_ram).toStrictEqual(700);
+  rejected(unoDiag.replace('"oled":"ok",', ""));
 });

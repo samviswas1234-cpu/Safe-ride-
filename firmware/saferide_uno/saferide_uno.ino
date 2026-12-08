@@ -1,5 +1,5 @@
 /*
-  SafeRide UNO firmware 1.2.0
+  SafeRide UNO firmware 1.3.0
   Arduino UNO + NEO-6M GPS + I2C OLED. Reads GPS NMEA, prints one JSON line per
   second on USB serial (115200 baud) and shows a short status on the OLED.
 
@@ -14,6 +14,8 @@
     OLED SCL   -> UNO A5
     OLED GND   -> UNO GND
     OLED VCC   -> see the voltage note below
+    D1 (TX)    -> ESP32-CAM U0R through a 5 V -> 3.3 V divider (1 k in series, 2 k to GND)
+                 or a level shifter. The CAM gets the same lines as USB.
     MPU-6050 (optional, not fitted today): SDA/SCL on A4/A5 (shared bus), AD0 low
                  -> I2C address 0x68. Enables impact detection when present.
     All modules must share a common ground with the UNO.
@@ -39,12 +41,13 @@
 */
 
 #include <Wire.h>
+#include <EEPROM.h>
 #include <NeoSWSerial.h>
 #include <TinyGPSPlus.h>
 #include "SSD1306AsciiWire.h"
 
 // ---------------------------------------------------------------- config ---
-#define FW_VERSION      "1.2.0"
+#define FW_VERSION      "1.3.0"
 #define DEVICE_NAME     "SafeRide-UNO"
 
 #define GPS_RX_PIN      2        // UNO receives from GPS TX
@@ -81,7 +84,11 @@
 #define CRASH_SPEED_BEFORE_KMPH  25.0f   // previous 1 s sample at or above this ...
 #define CRASH_SPEED_AFTER_KMPH   5.0f    // ... and current sample at or below this
 #define CRASH_MAX_DT_MS          2500UL  // samples must be this close together
-#define CRASH_WINDOW_MS          30000UL // alert window for cancel() and cooldown
+#define CRASH_CANCEL_MS          10000UL // cancel() works, alert shown, only this long after a crash
+#define CRASH_COOLDOWN_MS        30000UL // no new crash is detected within this long of the previous one
+#define EVENT_POS_MAX_AGE_MS     300000UL // older last fix: crash lat/lon go out as null (fix_age_ms stays)
+#define UTC_MAX_AGE_MS           2000UL
+#define BOOT_MAGIC               0x5A52   // EEPROM bytes 0-1; bytes 2-3 hold the uint16 boot counter
 #define IMU_ADDRESS              0x68
 #define IMU_SAMPLE_MS            20UL
 #define IMU_IMPACT_G             4.0f
@@ -112,6 +119,9 @@ float simLat = 0.0f, simLon = 0.0f, simSpeed = 0.0f;
 // Last valid real fix (for crash events)
 bool haveLast = false;
 float lastLat = 0.0f, lastLon = 0.0f;
+unsigned long lastFixAt = 0;       // millis() of that fix (millis() - gps.location.age())
+
+uint16_t bootId = 0;               // EEPROM boot counter, bumped once per boot
 
 // Previous 1 s speed sample (GPS-deceleration detector)
 bool prevOk = false;
@@ -122,7 +132,7 @@ unsigned long prevMs = 0;
 enum { SRC_GPS = 0, SRC_IMPACT = 1, SRC_SIM = 2 };
 uint16_t crashId = 0;
 bool crashEver = false;
-unsigned long crashMs = 0;         // start of the last crash (cooldown + alert window)
+unsigned long crashMs = 0;         // start of the last crash (cancel window + cooldown)
 bool alertActive = false;
 bool alertSim = false;
 bool impactPending = false;
@@ -161,11 +171,52 @@ static void printHeader(const __FlashStringHelper *type) {
   Serial.print('"');
 }
 
+// Boot counter: EEPROM bytes 0-1 magic, 2-3 count. Once per boot; wraps 65535 -> 0.
+static void bumpBootCounter() {
+  uint16_t magic = 0, n = 0;
+  EEPROM.get(0, magic);
+  if (magic == BOOT_MAGIC) EEPROM.get(2, n);
+  else EEPROM.put(0, (uint16_t)BOOT_MAGIC);
+  n++;
+  EEPROM.put(2, n);
+  bootId = n;
+}
+
+// Writes "YYYY-MM-DDTHH:MM:SSZ" into buf (21 bytes) when the GPS date and time are
+// valid and fresh; returns false (buf untouched) otherwise. Never in simulation.
+static bool utcNow(char *buf) {
+  if (simOn || !gps.date.isValid() || !gps.time.isValid()) return false;
+  if (gps.date.age() >= UTC_MAX_AGE_MS || gps.time.age() >= UTC_MAX_AGE_MS) return false;
+  snprintf_P(buf, 21, PSTR("%04u-%02u-%02uT%02u:%02u:%02uZ"), (unsigned)gps.date.year(),
+             (unsigned)gps.date.month(), (unsigned)gps.date.day(), (unsigned)gps.time.hour(),
+             (unsigned)gps.time.minute(), (unsigned)gps.time.second());
+  return true;
+}
+
+static void printUtc() {
+  char u[21];
+  Serial.print(F(",\"utc\":"));
+  if (utcNow(u)) {
+    Serial.print('"');
+    Serial.print(u);
+    Serial.print('"');
+  } else {
+    Serial.print(F("null"));
+  }
+}
+
 static void printStatus(const __FlashStringHelper *status) {
   printHeader(F("status"));
   Serial.print(F(",\"status\":\""));
   Serial.print(status);
   Serial.println(F("\"}"));
+}
+
+static void printBoot() {
+  printHeader(F("status"));
+  Serial.print(F(",\"status\":\"boot\",\"boot\":"));
+  Serial.print(bootId);
+  Serial.println('}');
 }
 
 static void printNumOrNull(float v, uint8_t digits) {
@@ -380,6 +431,7 @@ static void takeSample(Sample &s) {
     s.spdOk = gps.speed.isValid();
     if (s.spdOk) s.spd = gps.speed.kmph();
     haveLast = true;
+    lastFixAt = millis() - gps.location.age();
     lastLat = s.lat;
     lastLon = s.lon;
   }
@@ -458,13 +510,14 @@ static void printGps(const Sample &s) {
   Serial.print(F(",\"age_ms\":"));
   if (s.locValid) Serial.print(s.age);
   else Serial.print(F("null"));
+  printUtc();
   if (simOn) Serial.print(F(",\"sim\":true"));
   Serial.println(F("}"));
 }
 
 // ------------------------------------------------------------------- crash ---
 static bool cooldownActive(unsigned long now) {
-  return crashEver && (now - crashMs < CRASH_WINDOW_MS);
+  return crashEver && (now - crashMs < CRASH_COOLDOWN_MS);
 }
 
 static void fireCrash(uint8_t src, float before, float after, float peak) {
@@ -474,13 +527,20 @@ static void fireCrash(uint8_t src, float before, float after, float peak) {
   alertActive = true;
   alertSim = (src == SRC_SIM);
 
-  bool havePos = simOn || haveLast;
+  // Position age: how old the last valid fix is. Too old: lat/lon are null but the age
+  // is still reported, so the server knows a fix once existed.
+  bool haveAge = simOn || haveLast;
+  unsigned long fixAge = simOn ? 0UL : (haveLast ? millis() - lastFixAt : 0UL);
+  if (fixAge > 2147483647UL) fixAge = 2147483647UL;
+  bool havePos = haveAge && fixAge <= EVENT_POS_MAX_AGE_MS;
   float lat = simOn ? simLat : lastLat;
   float lon = simOn ? simLon : lastLon;
 
   printHeader(F("event"));
   Serial.print(F(",\"event\":\"crash\",\"id\":"));
   Serial.print(crashId);
+  Serial.print(F(",\"boot\":"));
+  Serial.print(bootId);
   Serial.print(F(",\"source\":\""));
   Serial.print(src == SRC_GPS ? F("gps_decel") : (src == SRC_IMPACT ? F("impact") : F("simulated")));
   Serial.print(F("\",\"speed_before\":"));
@@ -493,6 +553,10 @@ static void fireCrash(uint8_t src, float before, float after, float peak) {
   printNumOrNull(havePos ? lat : NAN, 6);
   Serial.print(F(",\"lon\":"));
   printNumOrNull(havePos ? lon : NAN, 6);
+  Serial.print(F(",\"fix_age_ms\":"));
+  if (haveAge) Serial.print(fixAge);
+  else Serial.print(F("null"));
+  printUtc();
   Serial.println(F("}"));
   drawAlert();
 }
@@ -641,11 +705,13 @@ static void handleCommand() {
     }
     if (strcmp_P(s, PSTR("cancel")) == 0) {
       if (!noArgs) { ackErr(s, F("bad args")); return; }
-      if (alertActive) {
+      if (alertActive && millis() - crashMs < CRASH_CANCEL_MS) {
         ackOk(s);
         printHeader(F("event"));
         Serial.print(F(",\"event\":\"crash_cancelled\",\"id\":"));
         Serial.print(crashId);
+        Serial.print(F(",\"boot\":"));
+        Serial.print(bootId);
         Serial.println(F("}"));
         endAlert();
       } else {
@@ -688,10 +754,11 @@ static void pollSerial() {
 
 void setup() {
   Serial.begin(USB_BAUD);
+  bumpBootCounter();
   gpsSerial.begin(GPS_BAUD);
   oledInit();
   imuOk = imuInit();
-  printStatus(F("boot"));
+  printBoot();
 #if OLED_SELF_TEST
   oledSelfTest();
 #endif
@@ -716,7 +783,7 @@ void loop() {
   bool noData = (now - lastCharMs > NO_DATA_TIMEOUT_MS) &&
                 (anyChars || now > NO_DATA_TIMEOUT_MS);
 
-  if (alertActive && now - crashMs >= CRASH_WINDOW_MS) endAlert();
+  if (alertActive && now - crashMs >= CRASH_CANCEL_MS) endAlert();
 
   imuTick(now);
 

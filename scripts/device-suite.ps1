@@ -192,6 +192,7 @@ function Run-Test([string]$name, [scriptblock]$body, [bool]$cleanFirst = $true) 
 }
 
 # ----------------------------------------------------------------- tests ---
+$deviceNames = 'SafeRide-UNO', 'SafeRide-CAM', 'SafeRide-ESP32'
 $i2cMeaning = @{
   2 = 'address not acknowledged: check OLED wiring (SDA GPIO21, SCL GPIO22), power, I2C address 0x3C vs 0x3D'
   3 = 'data not acknowledged'
@@ -206,7 +207,7 @@ Write-Host 'Waiting for boot (opening the port resets the ESP32)...' -Foreground
 Run-Test 'boot_line' {
   $b = Wait-For 0 { param($o) $o.type -eq 'status' -and $o.status -eq 'boot' } 8000
   Assert $b 'no {"type":"status","status":"boot"} line within 8 s of opening the port (board not reset? wrong port/baud?)'
-  Assert ($b.o.device -eq 'SafeRide-ESP32') "device is '$($b.o.device)'"
+  Assert ($b.o.device -in $deviceNames) "device is '$($b.o.device)'"
   Assert ($b.o.fw -eq $ExpectFw) "fw is '$($b.o.fw)', expected '$ExpectFw'"
   return "boot line, fw $($b.o.fw)"
 } $false
@@ -229,7 +230,7 @@ Run-Test 'gps_schema' {
   $g = Wait-For $script:lines.Count $GpsP 5000
   Assert $g 'no real gps line within 5 s (status no_gps_data means no bytes from the GPS: check NEO-6M TX -> GPIO16 and power)'
   $o = $g.o
-  Assert ($o.device -eq 'SafeRide-ESP32' -and $o.fw -eq $ExpectFw) 'bad header'
+  Assert ($o.device -in $deviceNames -and $o.fw -eq $ExpectFw) 'bad header'
   Assert ($o.fix -is [bool]) 'fix is not a boolean'
   foreach ($k in 'satellites', 'sats_view', 'hdop', 'age_ms') { Assert (Has $o $k) "gps line missing '$k'" }
   Assert ($g.raw -match '"satellites":[^,]+,"sats_view":') 'sats_view must directly follow satellites'
@@ -564,7 +565,7 @@ Run-Test 'cmd_config' {
   $c = Get-Config 'first'
   $o = $c.o
   foreach ($k in $script:cfgKeys) { Assert (Has $o $k) "config line missing '$k'" }
-  Assert ($o.device -eq 'SafeRide-ESP32' -and $o.fw -eq $ExpectFw) 'bad header on the config line'
+  Assert ($o.device -in $deviceNames -and $o.fw -eq $ExpectFw) 'bad header on the config line'
   Assert (($o.ssid -is [string]) -and $o.ssid.Length -le 32) 'ssid invalid'
   Assert (($o.url -is [string]) -and $o.url.Length -le 95) 'url invalid'
   Assert ((IsNum $o.interval) -and $o.interval -ge 10 -and $o.interval -le 3600) "interval invalid: $($o.interval)"
@@ -686,7 +687,7 @@ Run-Test 'protocol_headers' {
   Pump
   $boot = $script:lines | Where-Object { $_.o -and $_.o.type -eq 'status' -and $_.o.status -eq 'boot' } | Select-Object -First 1
   Assert $boot 'no boot line'
-  $bad = @($script:lines | Where-Object { $_.idx -ge $boot.idx -and (-not $_.o -or $_.o.device -ne 'SafeRide-ESP32' -or $_.o.fw -ne $ExpectFw -or -not $_.o.type) })
+  $bad = @($script:lines | Where-Object { $_.idx -ge $boot.idx -and (-not $_.o -or $_.o.device -notin $deviceNames -or $_.o.fw -ne $ExpectFw -or -not $_.o.type) })
   Assert ($bad.Count -eq 0) "line without a valid header/JSON: $($bad[0].raw)"
   $types = ($script:lines | Where-Object { $_.o } | ForEach-Object { $_.o.type } | Sort-Object -Unique) -join ','
   return "all $($script:lines.Count) lines have the header; types seen: $types"
