@@ -4,13 +4,16 @@
 #include <Preferences.h>
 #include <WiFi.h>
 #include <WiFiClientSecure.h>
+#include <mbedtls/md.h>
 #include <time.h>
+#include <esp_heap_caps.h>
 
 #include "certs.h"
 
 #define CLOUD_TASK_STACK        12288
 #define CLOUD_TASK_CORE         0
 #define EVENT_QUEUE_DEPTH       8
+#define HEALTH_MIN_GAP_MS       10500UL     // the server accepts one health report per 10 s
 #define STATUS_QUEUE_DEPTH      8
 #define HTTP_TIMEOUT_MS         5000
 #define TELEMETRY_MAX_AGE_MS    5000UL      // older than this when it would be sent: dropped
@@ -49,18 +52,20 @@ Cfg cfg;                               // guarded by cfgLock
 volatile uint32_t cfgGen = 1;          // bumped on every change; the task re-reads on change
 SemaphoreHandle_t cfgLock = NULL;
 Preferences prefs;
-QueueHandle_t telemQ = NULL, eventQ = NULL, statusQ = NULL;
+QueueHandle_t telemQ = NULL, eventQ = NULL, statusQ = NULL, healthQ = NULL;
+SemaphoreHandle_t netLock = NULL;      // one network user at a time (cloud task or clip task)
+volatile uint32_t statAuthUntil = 0;   // millis() until which uploads pause after a 401/403 (0 = no pause)
 
 volatile uint32_t statOk = 0, statFailed = 0;
 volatile int statHttp = 0;
 volatile bool statHasHttp = false;
 volatile int statRssi = 0;
 volatile bool statHasRssi = false;
-volatile uint8_t statWifi = 0;         // 0 off, 1 connecting, 2 connected
+volatile uint8_t statWifi = 0;         // 0 off, 1 connecting, 2 connected, 3 no ssid yet
 volatile uint8_t statCloud = 1;        // 1 ready, 2 auth_failed, 3 error
 
 inline uint32_t minu(uint32_t a, uint32_t b) { return a < b ? a : b; }
-inline bool complete(const Cfg &c) { return c.ssid[0] && c.token[0] && c.url[0]; }
+inline bool complete(const Cfg &c) { return c.token[0] && c.url[0]; }   // the ssid may come later (BLE)
 inline bool activeCfg(const Cfg &c) { return c.enabled && complete(c); }
 
 void lockCfg() { xSemaphoreTake(cfgLock, portMAX_DELAY); }
@@ -90,9 +95,10 @@ HTTPClient *http = NULL;
 
 // POST body to <url><path>. Returns the HTTP status, or a negative HTTPClient error.
 // The token goes only into the Authorization header; it is never printed.
-int postOnce(const Cfg &c, const char *path, const char *body, size_t len) {
+int postOnce(const Cfg &c, const char *path, const char *body, size_t len, char *resp, size_t respSize) {
   String url(c.url);
   url += path;
+  if (resp && respSize) resp[0] = '\0';
   if (!http->begin(*tlsClient, url)) return -1;
   http->addHeader("Content-Type", "application/json");
   String auth("Bearer ");
@@ -101,7 +107,13 @@ int postOnce(const Cfg &c, const char *path, const char *body, size_t len) {
   int code = http->POST((uint8_t *)body, len);
   if (code > 0) {
     int sz = http->getSize();          // drain a small reply so the connection can be reused
-    if (sz >= 0 && sz <= 512) (void)http->getString();
+    if (sz >= 0 && sz <= 1024) {
+      String r = http->getString();
+      if (resp && respSize) {
+        strncpy(resp, r.c_str(), respSize - 1);
+        resp[respSize - 1] = '\0';
+      }
+    }
   }
   http->end();
   if (code < 0) tlsClient->stop();     // next attempt reconnects from scratch
@@ -109,10 +121,10 @@ int postOnce(const Cfg &c, const char *path, const char *body, size_t len) {
 }
 
 // One retry right away when a reused connection turned out to be dead (code < 0).
-int post(const Cfg &c, const char *path, const char *body, size_t len) {
+int post(const Cfg &c, const char *path, const char *body, size_t len, char *resp = NULL, size_t respSize = 0) {
   bool reused = tlsClient->connected();
-  int code = postOnce(c, path, body, len);
-  if (code < 0 && reused) code = postOnce(c, path, body, len);
+  int code = postOnce(c, path, body, len, resp, respSize);
+  if (code < 0 && reused) code = postOnce(c, path, body, len, resp, respSize);
   return code;
 }
 
@@ -136,7 +148,7 @@ void cloudTask(void *) {
   httpClient.setReuse(true);
   httpClient.setTimeout(HTTP_TIMEOUT_MS);
   httpClient.setConnectTimeout(HTTP_TIMEOUT_MS);
-  httpClient.setUserAgent("SafeRide-ESP32");
+  httpClient.setUserAgent("SafeRide-CAM");
 
   WiFi.persistent(false);
   WiFi.setAutoReconnect(true);
@@ -146,7 +158,7 @@ void cloudTask(void *) {
   uint32_t seenGen = 0;
   bool wifiOn = false, wasConnected = false;
   uint32_t wifiTryMs = 0, wifiRetryMs = WIFI_RETRY_MIN_MS;
-  uint32_t authUntil = 0, evBackoff = BACKOFF_MIN_MS, evNextTry = 0, nextTelem = 0;
+  uint32_t evBackoff = BACKOFF_MIN_MS, evNextTry = 0, nextTelem = 0, nextHealth = 0;
   uint32_t lastRssiMs = 0, lastDropStatusMs = 0;
   bool haveDropStatus = false;
   Msg *m = new Msg;                              // heap, not the task stack
@@ -163,9 +175,12 @@ void cloudTask(void *) {
       client.stop();
       wasConnected = false;
       wifiRetryMs = WIFI_RETRY_MIN_MS;
-      authUntil = 0; evNextTry = 0; evBackoff = BACKOFF_MIN_MS; nextTelem = 0;
+      statAuthUntil = 0; evNextTry = 0; evBackoff = BACKOFF_MIN_MS; nextTelem = 0; nextHealth = 0;
       statCloud = 1;
-      if (activeCfg(c)) {
+      if (activeCfg(c) && !c.ssid[0]) {            // token + url but no hotspot handed over yet
+        if (wifiOn) { WiFi.disconnect(true); WiFi.mode(WIFI_OFF); wifiOn = false; }
+        pushStatus("wifi_no_ssid");
+      } else if (activeCfg(c)) {
         if (!wifiOn) { WiFi.mode(WIFI_STA); wifiOn = true; }
         WiFi.disconnect(false);
         WiFi.begin(c.ssid, c.pass[0] ? c.pass : NULL);
@@ -178,6 +193,7 @@ void cloudTask(void *) {
     }
 
     if (!activeCfg(c)) { statWifi = 0; continue; }
+    if (!c.ssid[0]) { statWifi = 3; continue; }       // waits for the phone to send ssid + pass
 
     // ---- Wi-Fi: non-blocking connect with backoff, reconnect on drop ----
     bool conn = (WiFi.status() == WL_CONNECTED);
@@ -213,7 +229,8 @@ void cloudTask(void *) {
     }
 
     if (time(nullptr) < MIN_VALID_EPOCH) continue;   // wait for NTP: TLS needs the date
-    if ((int32_t)(now - authUntil) < 0) continue;    // backing off after 401/403
+    if (statAuthUntil != 0 && (int32_t)(now - statAuthUntil) < 0) continue;   // backing off after 401/403
+    if (xSemaphoreTake(netLock, 0) != pdTRUE) continue;   // the clip task is using the connection
 
     // ---- events first, strictly in order ----
     bool didWork = false;
@@ -236,7 +253,7 @@ void cloudTask(void *) {
             pushStatus("upload_dropped", code);
           } else if (o == OUT_AUTH) {
             pushStatus("auth_failed", code);
-            authUntil = millis() + AUTH_BACKOFF_MS;
+            statAuthUntil = millis() + AUTH_BACKOFF_MS; if (statAuthUntil == 0) statAuthUntil = 1;
           } else {
             evNextTry = millis() + evBackoff;
             evBackoff = minu(evBackoff * 2, BACKOFF_MAX_MS);
@@ -262,10 +279,21 @@ void cloudTask(void *) {
           }
         } else if (o == OUT_AUTH) {
           pushStatus("auth_failed", code);
-          authUntil = millis() + AUTH_BACKOFF_MS;
+          statAuthUntil = millis() + AUTH_BACKOFF_MS; if (statAuthUntil == 0) statAuthUntil = 1;
         }
       }
+    } else if (!didWork && (int32_t)(now - nextHealth) >= 0 && xQueueReceive(healthQ, m, 0) == pdTRUE) {
+      // ---- health report: newest only, never retried (the next one follows within a minute) ----
+      int code = post(c, "/device/health", m->buf, m->len);
+      Outcome o = classify(code);
+      recordResult(code, o);
+      nextHealth = millis() + HEALTH_MIN_GAP_MS;
+      if (o == OUT_AUTH) {
+        pushStatus("auth_failed", code);
+        statAuthUntil = millis() + AUTH_BACKOFF_MS; if (statAuthUntil == 0) statAuthUntil = 1;
+      }
     }
+    xSemaphoreGive(netLock);
   }
 }
 
@@ -294,11 +322,13 @@ void cloudBegin() {
   cfgLock = xSemaphoreCreateMutex();
   telemQ = xQueueCreate(1, sizeof(Msg));
   eventQ = xQueueCreate(EVENT_QUEUE_DEPTH, sizeof(Msg));
+  healthQ = xQueueCreate(1, sizeof(Msg));
+  netLock = xSemaphoreCreateMutex();
   statusQ = xQueueCreate(STATUS_QUEUE_DEPTH, sizeof(StatusMsg));
   memset(&cfg, 0, sizeof(cfg));
   cfg.interval = CLOUD_INTERVAL_DEFAULT;
   loadPrefs();
-  xTaskCreatePinnedToCore(cloudTask, "cloud", CLOUD_TASK_STACK, NULL, 1, NULL, CLOUD_TASK_CORE);
+  xTaskCreatePinnedToCore(cloudTask, "cloud", CLOUD_TASK_STACK, NULL, 2, NULL, CLOUD_TASK_CORE);
 }
 
 const char *cloudSetSsid(const char *ssid) {
@@ -353,7 +383,7 @@ const char *cloudSetUrl(const char *url) {
 const char *cloudSetEnabled(bool on) {
   if (on) {
     lockCfg(); bool ok = complete(cfg); unlockCfg();
-    if (!ok) return "set ssid, token and url first";
+    if (!ok) return "set token and url first";
   }
   prefs.begin("saferide", false);
   prefs.putBool("cloud", on);
@@ -383,7 +413,62 @@ void cloudForget() {
   unlockCfg();
   xQueueReset(telemQ);
   xQueueReset(eventQ);
+  xQueueReset(healthQ);
   bumpGen();
+}
+
+static void toHex(const uint8_t *in, size_t n, char *out) {
+  static const char digits[] = "0123456789abcdef";
+  for (size_t i = 0; i < n; i++) {
+    out[2 * i] = digits[in[i] >> 4];
+    out[2 * i + 1] = digits[in[i] & 15];
+  }
+  out[2 * n] = '\0';
+}
+
+const char *cloudProve(const char *nonce, char *out, size_t outSize) {
+  if (outSize < 65) return "buffer too small";
+  size_t n = strlen(nonce);
+  if (n < 8 || n > 64) return "nonce must be 8..64 hex characters";
+  for (size_t i = 0; i < n; i++) {
+    char ch = nonce[i];
+    if (!((ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f'))) return "nonce must be 8..64 hex characters";
+  }
+  char token[CLOUD_TOKEN_LEN + 1];
+  lockCfg();
+  memcpy(token, cfg.token, sizeof(token));
+  unlockCfg();
+  if (token[0] == '\0') return "no token set";
+
+  // The backend keeps only SHA-256(token), so that hex string is the shared key.
+  const mbedtls_md_info_t *md = mbedtls_md_info_from_type(MBEDTLS_MD_SHA256);
+  uint8_t digest[32], mac[32];
+  char key[65];
+  bool ok = md != NULL && mbedtls_md(md, (const uint8_t *)token, CLOUD_TOKEN_LEN, digest) == 0;
+  if (ok) {
+    toHex(digest, sizeof(digest), key);
+    // HMAC-SHA256 by hand (RFC 2104) on the plain mbedtls_md_* hash API. mbedtls 4 (ESP32 core
+    // 4.0.0) dropped mbedtls_md_hmac*(). The 64-byte key is exactly the SHA-256 block size, so it
+    // is used as is (no key hashing or padding).
+    uint8_t pad[64];
+    mbedtls_md_context_t ctx;
+    mbedtls_md_init(&ctx);
+    ok = mbedtls_md_setup(&ctx, md, 0) == 0;
+    for (int i = 0; i < 64; i++) pad[i] = (uint8_t)key[i] ^ 0x36;
+    ok = ok && mbedtls_md_starts(&ctx) == 0 && mbedtls_md_update(&ctx, pad, 64) == 0 &&
+         mbedtls_md_update(&ctx, (const uint8_t *)nonce, n) == 0 && mbedtls_md_finish(&ctx, digest) == 0;
+    for (int i = 0; i < 64; i++) pad[i] = (uint8_t)key[i] ^ 0x5c;
+    ok = ok && mbedtls_md_starts(&ctx) == 0 && mbedtls_md_update(&ctx, pad, 64) == 0 &&
+         mbedtls_md_update(&ctx, digest, 32) == 0 && mbedtls_md_finish(&ctx, mac) == 0;
+    mbedtls_md_free(&ctx);
+    memset(pad, 0, sizeof(pad));
+  }
+  memset(token, 0, sizeof(token));
+  memset(key, 0, sizeof(key));
+  memset(digest, 0, sizeof(digest));
+  if (!ok) return "crypto failed";
+  toHex(mac, sizeof(mac), out);
+  return NULL;
 }
 
 void cloudGetInfo(CloudInfo &out) {
@@ -406,7 +491,7 @@ bool cloudActive() {
 void cloudGetStats(CloudStats &out) {
   bool active = cloudActive();
   uint8_t w = active ? statWifi : 0;
-  out.wifi = (w == 2) ? "connected" : (w == 1 ? "connecting" : "off");
+  out.wifi = (w == 2) ? "connected" : (w == 1 ? "connecting" : (w == 3 ? "no_ssid" : "off"));
   out.hasRssi = (w == 2) && statHasRssi;
   out.rssi = statRssi;
   uint8_t cs = statCloud;
@@ -445,4 +530,128 @@ bool cloudPopStatus(char *text, size_t textSize, int *http) {
   text[textSize - 1] = '\0';
   *http = m.http;
   return true;
+}
+
+void cloudSubmitHealth(const char *line, size_t len) {
+  if (len == 0 || len > CLOUD_MSG_MAX || !cloudActive()) return;
+  Msg *m = new Msg;
+  m->len = (uint16_t)len;
+  m->ms = millis();
+  memcpy(m->buf, line, len);
+  xQueueOverwrite(healthQ, m);         // newest wins
+  delete m;
+}
+
+// ------------------------------------------------------- for the clip task ---
+bool cloudAuthPaused() {
+  uint32_t u = statAuthUntil;
+  return u != 0 && (int32_t)(millis() - u) < 0;
+}
+
+bool cloudOnline() {
+  return cloudActive() && statWifi == 2 && time(nullptr) >= MIN_VALID_EPOCH && !cloudAuthPaused();
+}
+
+bool cloudBusy() {
+  return eventQ != NULL && uxQueueMessagesWaiting(eventQ) > 0;
+}
+
+bool cloudNetTake(uint32_t timeoutMs) {
+  return netLock != NULL && xSemaphoreTake(netLock, pdMS_TO_TICKS(timeoutMs)) == pdTRUE;
+}
+
+void cloudNetGive() {
+  if (netLock) xSemaphoreGive(netLock);
+}
+
+int cloudPostLocked(const char *path, const char *body, size_t len, char *resp, size_t respSize) {
+  if (!tlsClient || !http) return -1;
+  Cfg c;
+  lockCfg(); c = cfg; unlockCfg();
+  if (!activeCfg(c)) return -1;
+  int code = post(c, path, body, len, resp, respSize);
+  memset(&c, 0, sizeof(c));            // the token must not linger on the stack
+  recordResult(code, classify(code));
+  if (code == 401 || code == 403) { statAuthUntil = millis() + AUTH_BACKOFF_MS; if (statAuthUntil == 0) statAuthUntil = 1; }
+  return code;
+}
+
+int cloudUploadFile(const char *url, FILE *f, size_t size, const char *contentType, char *resp, size_t respSize,
+                    bool (*abortCheck)()) {
+  if (!tlsClient || !f) return -1;
+  if (resp && respSize) resp[0] = '\0';
+  if (strncmp(url, "https://", 8) != 0) return -10;
+  const char *h = url + 8;
+  const char *slash = strchr(h, '/');
+  size_t hl = slash ? (size_t)(slash - h) : strlen(h);
+  char host[96];
+  if (hl == 0 || hl >= sizeof(host)) return -10;
+  memcpy(host, h, hl);
+  host[hl] = '\0';
+  const char *path = slash ? slash : "/";
+
+  tlsClient->stop();                   // one TLS session at a time: drop the convex.site one first
+  tlsClient->setTimeout(30);
+  if (!tlsClient->connect(host, 443)) { tlsClient->stop(); return -1; }
+
+  char hdr[640];
+  int hn = snprintf(hdr, sizeof(hdr),
+                    "POST %s HTTP/1.1\r\nHost: %s\r\nContent-Type: %s\r\nContent-Length: %lu\r\nConnection: close\r\n\r\n",
+                    path, host, contentType, (unsigned long)size);
+  if (hn <= 0 || hn >= (int)sizeof(hdr)) { tlsClient->stop(); return -10; }
+
+  uint8_t *chunk = (uint8_t *)heap_caps_malloc(4096, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+  if (!chunk) { tlsClient->stop(); return -2; }
+  int result = 0;
+  size_t sent = 0;
+  bool ok = tlsClient->write((const uint8_t *)hdr, hn) == (size_t)hn;
+  while (ok && sent < size) {
+    if (abortCheck && abortCheck()) { result = -3; ok = false; break; }
+    size_t want = size - sent < 4096 ? size - sent : 4096;
+    size_t got = fread(chunk, 1, want, f);
+    if (got != want) { ok = false; break; }
+    size_t off = 0;
+    uint32_t deadline = millis() + 30000;
+    while (off < got && millis() < deadline) {
+      size_t w = tlsClient->write(chunk + off, got - off);
+      if (w == 0) delay(5);
+      off += w;
+    }
+    if (off < got) { ok = false; break; }
+    sent += got;
+  }
+  heap_caps_free(chunk);
+  if (!ok) {
+    tlsClient->stop();
+    return result ? result : -2;
+  }
+
+  // ---- reply: status line, headers, body ----
+  String line = tlsClient->readStringUntil('\n');
+  if (line.length() < 12) { tlsClient->stop(); return -4; }
+  int code = atoi(line.c_str() + 9);
+  long clen = -1;
+  uint32_t deadline = millis() + 20000;
+  while (millis() < deadline) {
+    line = tlsClient->readStringUntil('\n');
+    if (line.length() <= 1) break;                                  // blank line: end of headers
+    if (strncasecmp(line.c_str(), "content-length:", 15) == 0) clen = atol(line.c_str() + 15);
+  }
+  size_t got = 0;
+  while ((clen < 0 || (long)got < clen) && millis() < deadline) {
+    if (tlsClient->available()) {
+      int ch = tlsClient->read();
+      if (ch < 0) break;
+      if (resp && got + 1 < respSize) resp[got] = (char)ch;
+      got++;
+    } else if (!tlsClient->connected()) {
+      break;
+    } else {
+      delay(5);
+    }
+  }
+  if (resp && respSize) resp[got < respSize ? got : respSize - 1] = '\0';
+  tlsClient->stop();
+  recordResult(code, classify(code));
+  return code;
 }

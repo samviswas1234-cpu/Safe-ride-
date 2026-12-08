@@ -1,8 +1,9 @@
-# SafeRide ESP32 firmware 2.0.0
+# SafeRide ESP32 firmware 2.3.0
 
 ESP32 DevKit + NEO-6M GPS + I2C OLED (+ optional MPU-6050). Prints one JSON line per second on
 USB serial (115200 baud), shows status on the OLED, and can upload to the Convex backend over
-Wi-Fi and HTTPS. Prototype, not a certified safety device.
+Wi-Fi and HTTPS. Since 2.1.0 the same JSON lines are also sent to the phone app over Bluetooth LE
+(see [Bluetooth LE](#bluetooth-le)). Prototype, not a certified safety device.
 
 This replaces the Arduino UNO firmware 1.2.0 (still in git history). GPS handling, crash
 detection, thresholds, serial lines and commands are unchanged; the cloud upload and the config
@@ -46,18 +47,26 @@ timeout covers a whole transaction).
 
 - `TinyGPSPlus` (Mikal Hart)
 - `SSD1306Ascii` (Bill Greiman)
+- `NimBLE-Arduino` 2.x (h2zero), built and checked with 2.6.0. The 2.x callbacks take a
+  `NimBLEConnInfo&` and differ from 1.x, so 1.x will not compile.
 - `WiFi`, `HTTPClient`, `WiFiClientSecure`, `Preferences`, `Wire` come with the ESP32 Arduino core.
 
 ```
 arduino-cli core install esp32:esp32 --additional-urls https://espressif.github.io/arduino-esp32/package_esp32_index.json
-arduino-cli lib install TinyGPSPlus SSD1306Ascii
-arduino-cli compile --fqbn esp32:esp32:esp32 firmware/saferide_esp32 --warnings default
-arduino-cli upload  --fqbn esp32:esp32:esp32 -p COM5 firmware/saferide_esp32
+arduino-cli lib install TinyGPSPlus SSD1306Ascii NimBLE-Arduino
+arduino-cli compile --fqbn esp32:esp32:esp32:PartitionScheme=min_spiffs firmware/saferide_esp32 --warnings default
+arduino-cli upload  --fqbn esp32:esp32:esp32:PartitionScheme=min_spiffs -p COM5 firmware/saferide_esp32
 ```
 
-Built with ESP32 core 4.0.0: about 1.14 MB of flash (87% of the default 1.2 MB app partition)
-and 54 KB of RAM. If later features push it past the partition, pick a larger app partition
-(for example `--fqbn esp32:esp32:esp32:PartitionScheme=huge_app`).
+Built with ESP32 core 4.0.0 and NimBLE-Arduino 2.6.0: 1.40 MB of flash (71% of the 1.9 MB min_spiffs app
+partition) and 65 KB of static RAM.
+
+**Partition scheme.** Wi-Fi + TLS + BLE no longer fit the default 1.2 MB app partition (2.0.0
+without BLE already used 87% of it). Build and upload with "Minimal SPIFFS (1.9MB APP with OTA)"
+(`PartitionScheme=min_spiffs` in the FQBN, as above; `huge_app` also works but has no OTA slot).
+In the Arduino IDE: Tools > Partition Scheme > Minimal SPIFFS. The sketch does not use SPIFFS;
+settings live in NVS, which every scheme keeps. Changing the partition scheme needs a full upload
+over USB; saved settings (NVS) are not erased by it.
 
 **Windows, user folder with a space** (for example `C:\Users\First Last`): core 4.0.0's link step
 (`configure_link_libs.cmd`) breaks on that path with "'C:\Users\First' is not recognized". Map
@@ -71,7 +80,7 @@ subst S: /d
 ```
 
 In the Arduino IDE: board "ESP32 Dev Module", open `saferide_esp32.ino` (the folder name must
-stay `saferide_esp32`; `cloud.cpp`, `cloud.h` and `certs.h` live next to it).
+stay `saferide_esp32`; `cloud.cpp`, `cloud.h`, `ble.cpp`, `ble.h` and `certs.h` live next to it).
 
 Opening the serial port resets most DevKits through DTR/RTS. The repo scripts pulse a clean
 reset themselves (DTR low so GPIO0 stays high, RTS pulse on EN). A terminal program that holds
@@ -82,12 +91,12 @@ before the firmware starts; the parser ignores them.
 ## Serial protocol
 
 One JSON object per line, terminated by `\n`, header
-`{"device":"SafeRide-ESP32","fw":"2.0.0","type":...`. Lines are the same as on the UNO
+`{"device":"SafeRide-ESP32","fw":"2.3.0","type":...`. Lines are the same as on the UNO
 (`status`, `gps`, `diag`, `event`, `ack`), plus a `config` line and some new `status` values and
 `diag` fields. See `scripts/protocol/` for the parser and its tests.
 
 ```
-{"device":"SafeRide-ESP32","fw":"2.0.0","type":"status","status":"boot"}
+{"device":"SafeRide-ESP32","fw":"2.3.0","type":"status","status":"boot"}
 {"type":"gps","fix":true,"lat":8.764200,"lon":78.134800,"speed_kmph":0.8,"satellites":7,"sats_view":11,"hdop":1.2,"age_ms":450}
 {"type":"diag","event":"periodic","oled":"ok","imu":"none","gps_chars":5230,"gps_ok":41,"gps_bad":0,"uptime_s":60,"free_ram":187000,"wifi":"connected","rssi":-58,"cloud":"ready","uploads_ok":11,"uploads_failed":0,"last_http":200}
 {"type":"config","ssid":"MyWifi","url":"https://happy-animal-123.convex.site","interval":30,"cloud":"on","token_set":true,"pass_set":true}
@@ -125,6 +134,8 @@ changes and additions (all after `free_ram`, before `i2c_err`):
 interleave): `wifi_connected`, `wifi_lost`, `upload_dropped` (HTTP 400/413, with `"http"`; for
 telemetry at most once a minute), `auth_failed` (401/403, with `"http"`; uploads pause ~60 s),
 `event_expired` (an event could not be delivered for 10 minutes), `event_queue_full`.
+Bluetooth adds `ble_connected` (a phone linked) and `ble_disconnected`, printed by the main loop
+like the others.
 
 ## Commands
 
@@ -144,6 +155,8 @@ URLs keep their case.
 | `interval <10..3600>` | seconds between telemetry uploads (default 30); otherwise `ok:false "interval must be 10..3600"` |
 | `config` (or `config()`) | ack, then a `config` line: `ssid`, `url`, `interval`, `cloud` ("on"/"off"), `token_set`, `pass_set` |
 | `forget` | erase everything saved (NVS namespace `saferide`) and disconnect Wi-Fi |
+| `prove(<nonce>)` | 2.2.0+. Prove that this board holds its upload token: ack, then `{"type":"proof","proof":"<64 hex>"}`. Nonce: 8..64 lowercase hex characters. Errors: `ok:false "no token set"`, `"nonce must be 8..64 hex characters"`. See "Bluetooth link check" below |
+| `unbond` (or `unbond()`) | 2.3.0+. Forget every bonded phone: ack (`"cmd":"unbond"`), then the bonds are deleted and the current BLE link is dropped a moment later (after the ack has been sent). Also works over Bluetooth; this is what the phone app's "Forget device" sends. Afterwards a phone can only pair again in the 120 s pairing window after the next reset |
 
 Settings are stored in flash (`Preferences`, namespace `saferide`) and survive resets. The
 Wi-Fi password and the token are never printed anywhere: not in acks, `config`, `diag` or `help`.
@@ -152,6 +165,65 @@ it or read its flash; treat the token like a device password and rotate it (issu
 board is lost.
 
 The acks for these commands use the same shape as the others (`{"type":"ack","cmd":"token","ok":true,"info":"saved"}`).
+
+## Bluetooth LE
+
+The firmware also sends every line it prints on USB serial to a phone over BLE, and accepts a
+safe subset of the commands back. It uses the Nordic UART Service (NUS) so generic BLE terminal
+apps work too:
+
+| Item | UUID |
+|------|------|
+| Service | `6E400001-B5A3-F393-E0A9-E50E24DCCA9E` |
+| RX: phone writes commands (write, write-without-response) | `6E400002-B5A3-F393-E0A9-E50E24DCCA9E` |
+| TX: device notifies lines (notify) | `6E400003-B5A3-F393-E0A9-E50E24DCCA9E` |
+
+- **Advertising.** Name `SafeRide-XXXX`, where `XXXX` is the last 2 bytes of the Bluetooth MAC in
+  upper-case hex (for example `SafeRide-A1F4`). The NUS UUID is in the advertisement itself and the
+  name is in the scan response, so scan by service UUID and read the name from the scan result.
+  Advertising restarts after every disconnect. One phone at a time; a second connection is dropped.
+- **Lines.** The TX stream is the same JSON lines as serial, each ending in `\n`. A line is cut into
+  notifications of at most MTU - 3 bytes (20 bytes at the default MTU of 23; the firmware asks for
+  247, so most phones end up with 100 to 244). Reassemble until `\n`. Notifications are only sent
+  once the phone has subscribed to TX over an encrypted link; lines produced before that are not
+  replayed. Sending never blocks the loop: if the phone cannot keep up, whole lines are dropped
+  (a small queue holds about four full lines).
+- **Commands.** Write the same text as on serial (`status()`, `interval 60`, ...) ending in `\n`,
+  at most 200 characters, split across writes however the MTU requires. Replies are the usual `ack`
+  lines (also visible on serial). Only these are accepted: `status`, `diag`, `config`, `cancel`,
+  `crash` (a simulated crash, uploaded as a test event), `interval`, `forget`, `help`, `prove`, `unbond`. Everything
+  else, in particular `ssid`, `pass`, `token`, `url`, `cloud`, `sim` and `selftest`, is answered
+  with `{"type":"ack","cmd":"<word>","ok":false,"error":"not allowed over bluetooth"}`. Wi-Fi
+  credentials and the upload token are therefore never accepted from, or sent over, the air.
+  `forget` erases the cloud settings but not the Bluetooth bonds.
+- **Security.** LE Secure Connections with bonding, "Just Works" (no display or keys on the
+  board, so there is no protection against someone nearby pairing during the window: pair in a
+  place you trust). The RX characteristic requires an encrypted link and writes from an unencrypted
+  link are ignored. New bonds are only accepted during the first 120 s after boot
+  (`BLE_PAIRING_WINDOW_MS`). Afterwards a peer that is not bonded is disconnected, and a bond that
+  gets created anyway is deleted again. To pair another phone, reset the board and pair within 2
+  minutes. The stack keeps 3 bonds by default (`CONFIG_BT_NIMBLE_MAX_BONDS`); to clear them, flash
+  with "Erase All Flash Before Sketch Upload" enabled (this also erases the cloud settings).
+  **A bond made in the pairing window is stored in flash and persists across reboots and power
+  cycles until `unbond` removes it (or the board is reflashed with a full flash erase).** The phone
+  app's "Forget device" sends `unbond` over the bonded link, which deletes all bonds and
+  disconnects; after that, reset the board to open a new 120 s pairing window.
+- **Bluetooth link check.** The advertised name comes from the Bluetooth MAC and says nothing
+  about which device record on the server this board is, so the app cannot tell from the name. The
+  board therefore answers `prove(<nonce>)` with HMAC-SHA256 of the nonce, keyed with the lowercase hex
+  SHA-256 of its upload token (the hash the server stores). The app gets the nonce from
+  `devices.linkChallenge` and hands the reply to `devices.verifyLink` (see `convex/README.md`); only
+  a board that holds that device's token can pass. The token is never sent, and the proof cannot be
+  turned back into it. Needs a stored token; works without Wi-Fi. Known-answer check for a real board:
+  after `token` set to 64 times `ab` (`abab...ab`) and
+  `prove(00112233445566778899aabbccddeeff)`, the reply is
+  `874b66ea045f38222fac114a8e72dee333d79b7b566570097eee11ca05a90a58`. Re-provision the board with a
+  throwaway token for this and issue a real one afterwards.
+- **Status lines.** `ble_connected` and `ble_disconnected` appear on serial; they are also
+  notified to the phone when it is already subscribed (so `ble_disconnected` normally only shows on
+  serial).
+- Wi-Fi and BLE share the ESP32's radio; uploads and notifications both keep working, but expect
+  slightly lower throughput on both while the other is busy.
 
 ## Cloud upload
 

@@ -2,6 +2,9 @@
 // deployment's .convex.site URL. Each request carries the device's upload token:
 //   POST /device/telemetry   Authorization: Bearer <token>   body: a firmware "gps" line
 //   POST /device/event       Authorization: Bearer <token>   body: a firmware "event" line
+//   POST /device/clip-url    Authorization: Bearer <token>   body: {boot, id}            (lib/clip.ts)
+//   POST /device/clip        Authorization: Bearer <token>   body: {boot, id, storage_id, bytes, ...}
+//   POST /device/health      Authorization: Bearer <token>   body: an ESP32-CAM "health" report
 // Responses are JSON in the same {success, error, ...} shape as the public mutations.
 //
 // Crash-alert endpoints (see alerts.ts):
@@ -13,8 +16,9 @@ import { httpRouter } from "convex/server";
 import { internal } from "./_generated/api";
 import { httpAction, type ActionCtx } from "./_generated/server";
 import { CANCEL_WINDOW_S, escapeHtml } from "./lib/alerts";
+import { ERR_HAS_CLIP } from "./lib/clip";
 import { DEVICE_TOKEN_PATTERN } from "./lib/deviceToken";
-import { sha256Hex } from "./lib/hash";
+import { sameSecret, sha256Hex } from "./lib/hash";
 
 /** Firmware lines are well under 512 bytes; anything much larger is not from a device. */
 export const MAX_BODY_BYTES = 2048;
@@ -30,6 +34,7 @@ function statusFor(r: Result): number {
   if (r.success) return 200;
   if (r.error === "Invalid device token.") return 401;
   if (r.error === "Too many requests.") return 429;
+  if (r.error === ERR_HAS_CLIP) return 409;
   if (r.error === "This device is inactive." || r.error === "This device is not linked to an account yet.") return 403;
   return 400;
 }
@@ -68,6 +73,24 @@ http.route({
   path: "/device/event",
   method: "POST",
   handler: deviceRoute((ctx, tokenHash, event) => ctx.runMutation(internal.deviceApi.event, { tokenHash, event })),
+});
+
+http.route({
+  path: "/device/clip-url",
+  method: "POST",
+  handler: deviceRoute((ctx, tokenHash, body) => ctx.runMutation(internal.deviceApi.clipUrl, { tokenHash, body })),
+});
+
+http.route({
+  path: "/device/clip",
+  method: "POST",
+  handler: deviceRoute((ctx, tokenHash, body) => ctx.runMutation(internal.deviceApi.clip, { tokenHash, body })),
+});
+
+http.route({
+  path: "/device/health",
+  method: "POST",
+  handler: deviceRoute((ctx, tokenHash, body) => ctx.runMutation(internal.deviceApi.health, { tokenHash, body })),
 });
 
 // --------------------------------------------------------------- crash alerts ---
@@ -153,14 +176,6 @@ http.route({
     return page(200, "Alerts stopped", "<p>You will not get any more crash alerts from this device.</p>");
   }),
 });
-
-/** Constant-time string comparison for the webhook secret. */
-function sameSecret(a: string, b: string): boolean {
-  if (a.length !== b.length) return false;
-  let diff = 0;
-  for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
-  return diff === 0;
-}
 
 /** Answer a Telegram update by returning a Bot API call as the webhook response. */
 function telegramReply(chatId: number | string, text: string): Response {

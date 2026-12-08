@@ -1,22 +1,28 @@
 #requires -Version 7
 <#
-Provisions a SafeRide ESP32 (firmware 2.0.0+) for cloud uploads over its USB serial port:
-Wi-Fi name and password, a fresh device upload token, the Convex site URL, and `cloud on`.
+Provisions a SafeRide ESP32 board for cloud uploads over its USB serial port: a fresh device
+upload token, the Convex site URL, `cloud on`, and (only if -Ssid is given) the Wi-Fi name and
+password.
 
-  .\scripts\provision-esp32.ps1 -Port COM5 -Ssid "MyWifi"
-  .\scripts\provision-esp32.ps1 -Port COM5 -Ssid "MyWifi" -DeviceCode SR-DEMO-001 -Prod
+  .\scripts\provision-esp32.ps1 -Port COM5                       # ESP32-CAM: token, url, cloud on
+  .\scripts\provision-esp32.ps1 -Port COM5 -Ssid "MyWifi"        # ... plus Wi-Fi (asks for the password)
+  .\scripts\provision-esp32.ps1 -Port COM5 -Board devkit -Ssid "MyWifi" -DeviceCode SR-DEMO-001 -Prod
 
-  -Port        serial port of the ESP32 (required)
-  -Ssid        Wi-Fi network name (required); the password is asked for with a hidden prompt
-               (leave it empty for an open network)
+  -Port        serial port of the board (required)
+  -Board       cam (default): the ESP32-CAM, expects "SafeRide-CAM" in the boot line. The phone
+               app can hand it the hotspot over BLE later, so -Ssid is optional (without an SSID
+               the device reports wifi "no_ssid" and waits).
+               devkit: the archived ESP32 DevKit firmware (2.x), expects "SafeRide-ESP32".
+  -Ssid        Wi-Fi network name (optional); when given, the password is asked for with a hidden
+               prompt (leave it empty for an open network). Without it, ssid/pass are not sent.
   -DeviceCode  device to issue the token for (default SR-DEMO-001; must already exist in Convex)
   -Prod        issue the token on the production deployment (default: the dev deployment)
   -SiteUrl     the deployment's .convex.site URL (default: CONVEX_SITE_URL from .env.local at the
                repo root). Use the production site URL together with -Prod.
 
 What it does: runs scripts/issue-device-token.ts (Convex CLI, admin:issueDeviceToken, which
-revokes the device's previous token), opens the port, sends ssid / pass / token / url /
-`cloud on`, checks each ack, then prints the device's `config` line and its Wi-Fi/cloud state.
+revokes the device's previous token), opens the port, sends token / url / `cloud on` (and ssid /
+pass when -Ssid is given), checks each ack, then prints the device's `config` line and its Wi-Fi/cloud state.
 
 The token and the Wi-Fi password are never printed or logged; the commands are sent to the
 device without being echoed. The device stores them in its flash (NVS) and never sends them back
@@ -27,6 +33,9 @@ see convex/README.md) before uploads are accepted; until then the server answers
 device reports cloud "auth_failed" with last_http 403. Pair it from the app or with
 scripts/setup-account.ts.
 
+Opening the port resets most ESP32 boards (DTR/RTS). On the ESP32-CAM the USB-serial adapter shares
+U0R/U0T with the UNO link: unplug the UNO's D1 wire while provisioning.
+
 Opening the port resets most ESP32 DevKits (DTR/RTS). The script pulses a clean hard reset so
 the board boots the application, then waits for the boot line. Close the Arduino Serial Monitor
 and scripts/saferide-terminal.ps1 first: only one program can hold the port.
@@ -34,13 +43,15 @@ and scripts/saferide-terminal.ps1 first: only one program can hold the port.
 param(
   [Parameter(Mandatory)][string]$Port,
   [string]$DeviceCode = 'SR-DEMO-001',
-  [Parameter(Mandatory)][string]$Ssid,
+  [ValidateSet('cam', 'devkit')][string]$Board = 'cam',
+  [string]$Ssid,
   [switch]$Prod,
   [string]$SiteUrl
 )
 
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
+$expectDevice = if ($Board -eq 'cam') { 'SafeRide-CAM' } else { 'SafeRide-ESP32' }
 
 # ---- site URL ---------------------------------------------------------------
 if (-not $SiteUrl) {
@@ -60,9 +71,13 @@ if ($SiteUrl.Length -gt 95) { Write-Error 'Site URL is longer than the 95 charac
 if ($Ssid.Length -gt 32) { Write-Error 'The SSID is longer than 32 characters.'; exit 1 }
 
 # ---- Wi-Fi password (hidden) -----------------------------------------------
-$secure = Read-Host -AsSecureString -Prompt "Wi-Fi password for '$Ssid' (empty = open network)"
-$wifiPass = [System.Net.NetworkCredential]::new('', $secure).Password
-if ($wifiPass.Length -gt 63) { Write-Error 'The Wi-Fi password is longer than 63 characters.'; exit 1 }
+$secure = $null
+$wifiPass = ''
+if ($Ssid) {
+  $secure = Read-Host -AsSecureString -Prompt "Wi-Fi password for '$Ssid' (empty = open network)"
+  $wifiPass = [System.Net.NetworkCredential]::new('', $secure).Password
+  if ($wifiPass.Length -gt 63) { Write-Error 'The Wi-Fi password is longer than 63 characters.'; exit 1 }
+}
 
 # ---- fresh upload token -----------------------------------------------------
 Write-Host "Issuing a new upload token for $DeviceCode ($(if ($Prod) { 'production' } else { 'dev' }) deployment)..." -ForegroundColor Gray
@@ -143,12 +158,14 @@ try {
   Write-Host "Opened $Port, waiting for the boot line..." -ForegroundColor Gray
   $boot = Wait-Line 0 { param($o) $o.type -eq 'status' -and $o.status -eq 'boot' } 10000
   if (-not $boot) { Write-Host '(no boot line seen; sending anyway)' -ForegroundColor Yellow }
-  elseif ($boot.o.device -ne 'SafeRide-ESP32') { throw "Unexpected device '$($boot.o.device)': is this the ESP32 firmware?" }
-  Start-Sleep -Milliseconds 2500    # the boot OLED self-test keeps the loop busy for ~2 s
+  elseif ($boot.o.device -ne $expectDevice) { throw "Unexpected device '$($boot.o.device)', expected '$expectDevice' (-Board $Board): is this the right board and firmware?" }
+  Start-Sleep -Milliseconds $(if ($Board -eq 'cam') { 1000 } else { 2500 })    # the DevKit's boot OLED self-test keeps its loop busy for ~2 s
 
   Write-Host 'Sending configuration:' -ForegroundColor Gray
-  Send-Checked 'ssid' 'ssid' ("ssid " + $Ssid)
-  Send-Checked 'pass' 'pass' $(if ($wifiPass.Length -gt 0) { "pass " + $wifiPass } else { 'pass' })
+  if ($Ssid) {
+    Send-Checked 'ssid' 'ssid' ("ssid " + $Ssid)
+    Send-Checked 'pass' 'pass' $(if ($wifiPass.Length -gt 0) { "pass " + $wifiPass } else { 'pass' })
+  }
   Send-Checked 'token' 'token' ("token " + $token)
   Send-Checked 'url' 'url' ("url " + $SiteUrl)
   Send-Checked 'cloud on' 'cloud' 'cloud on'
@@ -162,6 +179,9 @@ try {
   Write-Host "  $($c.raw)"
   if (-not $c.o.token_set -or $c.o.cloud -ne 'on') { throw 'config does not show the token saved and cloud on' }
 
+  if (-not $Ssid) {
+    Write-Host 'No -Ssid given: Wi-Fi not configured. The device waits (wifi "no_ssid") until the phone app hands it the hotspot over BLE, or re-run with -Ssid.' -ForegroundColor Yellow
+  }
   Write-Host 'Waiting 15 s for Wi-Fi and the first upload...' -ForegroundColor Gray
   Start-Sleep -Seconds 15
   Pump
@@ -173,6 +193,8 @@ try {
     Write-Host ("State: wifi={0} rssi={1} cloud={2} uploads_ok={3} uploads_failed={4} last_http={5}" -f $o.wifi, $o.rssi, $o.cloud, $o.uploads_ok, $o.uploads_failed, $o.last_http)
     if ($o.cloud -eq 'auth_failed' -or $o.last_http -in 401, 403) {
       Write-Host "The device is configured but the server refuses its uploads (HTTP $($o.last_http)). 403 means the device is not paired yet: claim it with its pairing code. 401 means the token was revoked or is wrong." -ForegroundColor Yellow
+    } elseif ($o.wifi -eq 'no_ssid') {
+      Write-Host 'No Wi-Fi network configured yet (expected without -Ssid).' -ForegroundColor Yellow
     } elseif ($o.wifi -ne 'connected') {
       Write-Host 'Not connected to Wi-Fi yet: check the SSID/password (re-run this script) or wait a little; the device keeps retrying.' -ForegroundColor Yellow
     }

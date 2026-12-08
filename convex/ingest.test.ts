@@ -105,8 +105,10 @@ describe("telemetry.ingest", () => {
     const r = await send({ ...GPS, extra: "ignored" });
     expect(r.success).toBe(true);
     expect(r).toMatchObject({ fix: true, stored_history: false });
-    const ok = r as { received_at: string };
-    expect(new Date(ok.received_at).getTime()).toBeGreaterThanOrEqual(before);
+    const ok = r as { received_at: number };
+    expect(ok.received_at).toBeTypeOf("number"); // ms since the epoch, not an ISO string
+    expect(ok.received_at).toBeGreaterThanOrEqual(before);
+    expect(ok.received_at).toBeLessThanOrEqual(Date.now());
     const s = (await statuses())[0];
     expect(s).toMatchObject({
       deviceId: D1, fix: true, latitude: 8.7642, longitude: 78.1348, speedKmph: 0.8,

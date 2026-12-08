@@ -1,16 +1,38 @@
-// Wire format for the SafeRide ESP32 firmware (docs/ARCHITECTURE.md section 3.3).
-// The device writes one JSON object per line, at SERIAL_BAUD_RATE.
+// Wire format for the SafeRide firmware (docs/ARCHITECTURE.md section 3.3): the UNO (1.x), the
+// ESP32-CAM (SafeRide-CAM) and the archived ESP32 DevKit (2.x). The device writes one JSON object
+// per line, at SERIAL_BAUD_RATE.
+
+/** Device names seen in the "device" field. */
+export const DEVICE_NAMES = ["SafeRide-UNO", "SafeRide-CAM", "SafeRide-ESP32"] as const;
 
 export const SERIAL_BAUD_RATE = 115200;
 
 /** Host command that cancels an active crash alert on the device. */
 export const CANCEL_COMMAND = "cancel()\n";
 
+/**
+ * Host command that makes the device forget every bonded phone and drop the current BLE link
+ * (firmware 2.3.0+; the phone app's "Forget device"). Allowed over BLE. The device acks first
+ * ({"type":"ack","cmd":"unbond","ok":true}), then disconnects. A phone can only pair again in the
+ * 120 s pairing window after the next reboot.
+ */
+export const UNBOND_COMMAND = "unbond()\n";
+
+/**
+ * Host command that makes the device prove it holds its upload token (firmware 2.2.0+). The
+ * nonce comes from the backend (devices.linkChallenge): 8 to 64 lower-case hex characters.
+ * Allowed over BLE. The reply is a ProofMessage; send its `proof` to devices.verifyLink.
+ */
+export function proveCommand(nonce: string): string {
+  if (!/^[0-9a-f]{8,64}$/.test(nonce)) throw new RangeError("nonce must be 8 to 64 lower-case hex characters");
+  return `prove(${nonce})\n`;
+}
+
 /** Longest accepted line in characters, excluding the line terminator. */
 export const MAX_LINE_LENGTH = 512;
 
 interface MessageBase {
-  /** Device name, e.g. "SafeRide-ESP32". Null when the firmware omits it. */
+  /** Device name, e.g. "SafeRide-UNO", "SafeRide-CAM" or "SafeRide-ESP32". Null when the firmware omits it. */
   device: string | null;
   /** Firmware version, e.g. "2.0.0". Null when the firmware omits it. */
   fw: string | null;
@@ -20,6 +42,21 @@ interface MessageBase {
  * "boot" and "no_gps_data" are the original statuses. The ESP32 firmware (2.0.0+) adds the
  * cloud uploader's: wifi_connected, wifi_lost, upload_dropped and auth_failed (these two may
  * carry an "http" field that this parser ignores), event_expired and event_queue_full.
+ * Firmware 2.1.0+ adds ble_connected and ble_disconnected (a phone linked or dropped over BLE).
+ * Firmware 2.2.0+ adds the prove command and its "proof" reply (see ProofMessage).
+ * Firmware 2.3.0+ adds the unbond command (see UNBOND_COMMAND) and no longer echoes arguments in
+ * the "unknown command" ack (only the command word, or "?").
+ *
+ * BLE transport (firmware 2.1.0+): the same JSON lines are also notified over the Nordic UART
+ * Service, service 6E400001-B5A3-F393-E0A9-E50E24DCCA9E, RX (phone writes commands, write or
+ * write-without-response) 6E400002-..., TX (device notifies lines) 6E400003-.... The device
+ * advertises as "SafeRide-XXXX" (XXXX = last 2 bytes of its Bluetooth MAC, upper-case hex). A
+ * line (including its LF terminator) is split into notifications of at most MTU - 3 bytes, so the phone
+ * must reassemble until the LF; nothing is sent until it subscribes to TX over an encrypted link
+ * (LE Secure Connections, Just Works bonding; new bonds only in the first 120 s after boot).
+ * Commands written to RX use the same syntax as serial, one per LF-terminated line (max 200
+ * characters). Only status, diag, config, cancel, crash, interval, forget, help, prove (2.2.0+) and unbond (2.3.0+)
+ * are accepted; anything else gets {"type":"ack","ok":false,"error":"not allowed over bluetooth"}.
  */
 export const STATUS_VALUES = [
   "boot",
@@ -30,6 +67,24 @@ export const STATUS_VALUES = [
   "auth_failed",
   "event_expired",
   "event_queue_full",
+  "ble_connected",
+  "ble_disconnected",
+  // ESP32-CAM (SafeRide-CAM): recorder, UNO link and clip upload.
+  "sd_ok",
+  "sd_missing",
+  "sd_full",
+  "sd_write_error",
+  "cam_ok",
+  "cam_error",
+  "rec_segment",
+  "uno_link_ok",
+  "uno_link_lost",
+  "clip_waiting",
+  "clip_uploading",
+  "clip_saved",
+  "clip_failed",
+  "clip_expired",
+  "wifi_no_ssid",
 ] as const;
 export type StatusValue = (typeof STATUS_VALUES)[number];
 
@@ -52,6 +107,8 @@ export interface GpsFixMessage extends MessageBase {
   age_ms: number | null;
   /** True when the firmware says this reading is simulated, not from the GPS module. */
   sim: boolean;
+  /** GPS time "YYYY-MM-DDTHH:MM:SSZ" (UNO firmware 1.3.0+); null when unknown or stale. */
+  utc: string | null;
 }
 
 /** GPS sentence without a position. lat, lon and speed_kmph are absent. */
@@ -63,6 +120,7 @@ export interface GpsNoFixMessage extends MessageBase {
   hdop: number | null;
   age_ms: number | null;
   sim: boolean;
+  utc: string | null;
 }
 
 export type GpsTelemetry = GpsFixMessage | GpsNoFixMessage;
@@ -100,6 +158,33 @@ export interface DiagMessage extends MessageBase {
   last_http: number | null;
 }
 
+/**
+ * Diagnostics from the ESP32-CAM (SafeRide-CAM). The text fields are short words from the firmware
+ * (cam "ok"/"error", sd "ok"/"missing"/"full"/"write_error", rec "on"/"off", wifi, cloud, ble
+ * "off"/"advertising"/"connected"); the parser only checks they are short non-empty text.
+ * Not a reading: never forwarded to the backend. Absent fields are null.
+ */
+export interface CamDiagMessage extends MessageBase {
+  type: "diag";
+  event: DiagEvent;
+  cam: string | null;
+  sd: string | null;
+  sd_free_mb: number | null;
+  events_mb: number | null;
+  rec: string | null;
+  uno_link: boolean | null;
+  heap_int: number | null;
+  psram_free: number | null;
+  wifi: string | null;
+  rssi: number | null;
+  cloud: string | null;
+  ble: string | null;
+  uploads_ok: number | null;
+  uploads_failed: number | null;
+  last_http: number | null;
+  uptime_s: number | null;
+}
+
 export type CrashSource = "gps_decel" | "impact" | "simulated";
 
 /** The device detected (or simulated) a possible crash. */
@@ -114,6 +199,12 @@ export interface CrashEventMessage extends MessageBase {
   peak_g: number | null;
   lat: number | null;
   lon: number | null;
+  /** Age of the last valid fix when the crash fired, in ms (UNO 1.3.0+). Null if no fix ever. */
+  fix_age_ms: number | null;
+  /** GPS time of the event (UNO 1.3.0+); null when unknown or stale. */
+  utc: string | null;
+  /** Boot counter 0..65535 (UNO 1.3.0+). With id it identifies a crash across restarts. */
+  boot: number | null;
 }
 
 /** The rider (or a host command) cancelled the crash with this id. */
@@ -121,6 +212,7 @@ export interface CrashCancelledMessage extends MessageBase {
   type: "event";
   event: "crash_cancelled";
   id: number;
+  boot: number | null;
 }
 
 export type EventMessage = CrashEventMessage | CrashCancelledMessage;
@@ -149,7 +241,26 @@ export interface ConfigMessage extends MessageBase {
   pass_set: boolean;
 }
 
-export type Telemetry = StatusMessage | GpsTelemetry | DiagMessage | EventMessage | AckMessage | ConfigMessage;
+/**
+ * Reply to prove(<nonce>) (firmware 2.2.0+), after its ack: HMAC-SHA256 of the nonce, keyed with
+ * the hex SHA-256 of the device's upload token, as 64 lower-case hex characters. It cannot be
+ * turned back into the token. The phone app passes it to devices.verifyLink on the backend, which
+ * is how it knows this Bluetooth device is the physical device of an account's device record.
+ */
+export interface ProofMessage extends MessageBase {
+  type: "proof";
+  proof: string;
+}
+
+export type Telemetry =
+  | StatusMessage
+  | GpsTelemetry
+  | DiagMessage
+  | CamDiagMessage
+  | EventMessage
+  | AckMessage
+  | ConfigMessage
+  | ProofMessage;
 
 /**
  * Splits a stream of decoded text into complete lines.

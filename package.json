@@ -10,6 +10,7 @@
     "test": "vitest run",
     "device:test": "node scripts/device-test.ts",
     "device:token": "node scripts/issue-device-token.ts",
+    "device:label": "node scripts/issue-pairing-label.ts",
     "account:setup": "node scripts/setup-account.ts"
   },
   "dependencies": {
@@ -18,8 +19,10 @@
   "devDependencies": {
     "@edge-runtime/vm": "5.0.0",
     "@types/node": "24.19.4",
+    "@types/qrcode": "1.5.6",
     "convex-test": "0.0.75",
     "postgres": "3.4.10",
+    "qrcode": "1.5.4",
     "typescript": "7.0.2",
     "vitest": "5.1.2"
   },

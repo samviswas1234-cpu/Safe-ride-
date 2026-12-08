@@ -2,6 +2,7 @@ import {
   MAX_LINE_LENGTH,
   STATUS_VALUES,
   type AckMessage,
+  type CamDiagMessage,
   type ConfigMessage,
   type CrashSource,
   type DiagEvent,
@@ -9,6 +10,7 @@ import {
   type EventMessage,
   type GpsNoFixMessage,
   type GpsTelemetry,
+  type ProofMessage,
   type Telemetry,
 } from "./serialProtocol.ts";
 
@@ -25,6 +27,11 @@ const MAX_SPEED_KMPH = 500;
 /** Peak acceleration in g. Anything above this is a corrupt reading. */
 const MAX_PEAK_G = 200;
 const MAX_EVENT_ID = 65535;
+/** Boot counter is a uint16 in the UNO's EEPROM. */
+const MAX_BOOT = 65535;
+/** fix_age_ms is clamped to the int32 range by the firmware. */
+const MAX_FIX_AGE_MS = 2 ** 31;
+const UTC_PATTERN = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/;
 
 function fail(reason: string): never {
   throw new InvalidTelemetry(reason);
@@ -85,6 +92,24 @@ function readOptionalBoolean(o: Record<string, unknown>, key: string): boolean {
   return value;
 }
 
+/**
+ * Absent or null -> null. Otherwise "YYYY-MM-DDTHH:MM:SSZ"; a well-formed but impossible date
+ * ("2000-00-00T00:00:00Z" from a GPS that has no date yet) is read as null, never refused.
+ */
+function readOptionalUtc(o: Record<string, unknown>): string | null {
+  const value = o.utc;
+  if (value === undefined || value === null) return null;
+  if (typeof value !== "string" || !UTC_PATTERN.test(value)) fail("invalid utc");
+  const t = Date.parse(value);
+  if (Number.isNaN(t) || new Date(t).toISOString().slice(0, 19) + "Z" !== value) return null;
+  return value;
+}
+
+/** Absent or null -> null. Otherwise an integer 0..65535: the UNO boot counter. */
+function readOptionalBoot(o: Record<string, unknown>): number | null {
+  return readOptionalRange(o, "boot", 0, MAX_BOOT);
+}
+
 /** Required integer 0..65535: the crash event id. */
 function readEventId(o: Record<string, unknown>): number {
   const value = o.id;
@@ -113,6 +138,8 @@ function parseGps(o: Record<string, unknown>, device: string | null, fw: string 
   const hdop = readOptionalNumber(o, "hdop");
   const age_ms = readOptionalNumber(o, "age_ms");
   const sim = readOptionalBoolean(o, "sim");
+  // Absent on firmware older than 1.3.0.
+  const utc = readOptionalUtc(o);
 
   if (!fix) {
     // lat, lon and speed_kmph are not expected here. Any present values are ignored.
@@ -126,6 +153,7 @@ function parseGps(o: Record<string, unknown>, device: string | null, fw: string 
       hdop,
       age_ms,
       sim,
+      utc,
     };
     return noFix;
   }
@@ -143,6 +171,7 @@ function parseGps(o: Record<string, unknown>, device: string | null, fw: string 
     hdop,
     age_ms,
     sim,
+    utc,
   };
 }
 
@@ -156,7 +185,47 @@ function readRequiredInteger(o: Record<string, unknown>, key: string): number {
   return value;
 }
 
-function parseDiag(o: Record<string, unknown>, device: string | null, fw: string | null): DiagMessage {
+/** Absent or null -> null. Otherwise a boolean. */
+function readOptionalBool(o: Record<string, unknown>, key: string): boolean | null {
+  const value = o[key];
+  if (value === undefined || value === null) return null;
+  if (typeof value !== "boolean") fail(`invalid ${key}`);
+  return value;
+}
+
+/** ESP32-CAM diag: no OLED/GPS counters, the recorder and link fields instead. */
+function parseCamDiag(o: Record<string, unknown>, device: string | null, fw: string | null): CamDiagMessage {
+  const event = DIAG_EVENTS.find((e) => e === o.event);
+  if (event === undefined) fail("invalid event");
+  return {
+    type: "diag",
+    device,
+    fw,
+    event,
+    cam: readOptionalText(o, "cam"),
+    sd: readOptionalText(o, "sd"),
+    sd_free_mb: readOptionalNumber(o, "sd_free_mb", true),
+    events_mb: readOptionalNumber(o, "events_mb", true),
+    rec: readOptionalText(o, "rec"),
+    uno_link: readOptionalBool(o, "uno_link"),
+    heap_int: readOptionalNumber(o, "heap_int", true),
+    psram_free: readOptionalNumber(o, "psram_free", true),
+    wifi: readOptionalText(o, "wifi"),
+    rssi: readOptionalRange(o, "rssi", -127, 0),
+    cloud: readOptionalText(o, "cloud"),
+    ble: readOptionalText(o, "ble"),
+    uploads_ok: readOptionalNumber(o, "uploads_ok", true),
+    uploads_failed: readOptionalNumber(o, "uploads_failed", true),
+    last_http: readOptionalRange(o, "last_http", 100, 599),
+    uptime_s: readOptionalNumber(o, "uptime_s", true),
+  };
+}
+
+function parseDiag(o: Record<string, unknown>, device: string | null, fw: string | null): DiagMessage | CamDiagMessage {
+  // The CAM has no "oled" field; it is told apart by its device name or its "cam" field.
+  if (device === "SafeRide-CAM" || (o.oled === undefined && o.cam !== undefined)) {
+    return parseCamDiag(o, device, fw);
+  }
   const event = DIAG_EVENTS.find((e) => e === o.event);
   if (event === undefined) fail("invalid event");
   const oled = o.oled;
@@ -232,9 +301,15 @@ function parseConfig(o: Record<string, unknown>, device: string | null, fw: stri
   };
 }
 
+function parseProof(o: Record<string, unknown>, device: string | null, fw: string | null): ProofMessage {
+  const proof = o.proof;
+  if (typeof proof !== "string" || !/^[0-9a-f]{64}$/.test(proof)) fail("invalid proof");
+  return { type: "proof", device, fw, proof };
+}
+
 function parseEvent(o: Record<string, unknown>, device: string | null, fw: string | null): EventMessage {
   if (o.event === "crash_cancelled") {
-    return { type: "event", event: "crash_cancelled", device, fw, id: readEventId(o) };
+    return { type: "event", event: "crash_cancelled", device, fw, id: readEventId(o), boot: readOptionalBoot(o) };
   }
   if (o.event !== "crash") return fail("invalid event");
 
@@ -259,6 +334,10 @@ function parseEvent(o: Record<string, unknown>, device: string | null, fw: strin
     peak_g: readOptionalNumber(o, "peak_g", false, MAX_PEAK_G),
     lat: hasLat ? readCoordinate(o, "lat", 90) : null,
     lon: hasLon ? readCoordinate(o, "lon", 180) : null,
+    // Absent on firmware older than 1.3.0.
+    fix_age_ms: readOptionalRange(o, "fix_age_ms", 0, MAX_FIX_AGE_MS),
+    utc: readOptionalUtc(o),
+    boot: readOptionalBoot(o),
   };
 }
 
@@ -302,6 +381,9 @@ function parseFields(o: Record<string, unknown>): Telemetry {
   }
   if (type === "config") {
     return parseConfig(o, device, fw);
+  }
+  if (type === "proof") {
+    return parseProof(o, device, fw);
   }
   return fail("unknown message type");
 }

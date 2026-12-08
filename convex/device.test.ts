@@ -34,6 +34,14 @@ const ageStatus = () =>
     for (const s of await ctx.db.query("deviceStatus").collect()) await ctx.db.patch(s._id, { receivedAt: 0 });
   });
 
+/** Move the device's events 2 s into the past so the 1-per-second event limit lets the next post through. */
+const ageEvents = () =>
+  t.run(async (ctx) => {
+    for (const e of await ctx.db.query("emergencyEvents").collect()) {
+      await ctx.db.patch(e._id, { createdAt: e.createdAt - 2000, cancelledAt: e.cancelledAt === undefined ? undefined : e.cancelledAt - 2000 });
+    }
+  });
+
 beforeEach(() => reset());
 
 describe("POST /device/telemetry", () => {
@@ -100,6 +108,7 @@ describe("POST /device/event", () => {
     const token = await issue();
     expect((await post("/device/event", token, CRASH)).status).toBe(200);
     expect((await events())[0].eventStatus).toBe("detected");
+    await ageEvents();
     expect((await post("/device/event", token, CANCEL)).status).toBe(200);
     expect((await events())[0].eventStatus).toBe("cancelled");
   });
@@ -110,6 +119,7 @@ describe("POST /device/event", () => {
     expect((await post("/device/event", token, CRASH)).status).toBe(200);
     expect(await viaPhone(CRASH)).toMatchObject({ success: true, duplicate: true });
     expect(await viaPhone(CANCEL)).toMatchObject({ success: true });
+    await ageEvents();
     const again = await post("/device/event", token, CANCEL); // 200, so the device stops retrying
     expect(again.status).toBe(200);
     expect(again.body).toMatchObject({ success: true, duplicate: true });
@@ -124,10 +134,31 @@ describe("POST /device/event", () => {
     expect(r.body.error).toBe("No matching crash to cancel.");
   });
 
-  test("events are not rate limited like telemetry", async () => {
+  test("events are limited to one a second per device, separately from telemetry", async () => {
     const token = await issue();
     expect((await post("/device/telemetry", token, GPS)).status).toBe(200);
+    expect((await post("/device/event", token, CRASH)).status).toBe(200); // telemetry does not count
+    const r = await post("/device/event", token, { ...CRASH, id: 4 });
+    expect(r.status).toBe(429);
+    expect(r.body.error).toBe("Too many requests.");
+    expect(await events()).toHaveLength(1); // the refused one stored nothing
+    // The same crash sent again at once is refused too; the firmware retries it later.
+    expect((await post("/device/event", token, CRASH)).status).toBe(429);
+    // A cancel counts as activity as well.
+    await ageEvents();
+    expect((await post("/device/event", token, CANCEL)).status).toBe(200);
+    expect((await post("/device/event", token, { ...CRASH, id: 5 })).status).toBe(429);
+    await ageEvents();
+    expect((await post("/device/event", token, { ...CRASH, id: 5 })).status).toBe(200);
+  });
+
+  test("the event limit is per device", async () => {
+    const token = await issue();
+    const other = await seedDevice(t, { deviceCode: "SR-OTHER", ownerId: "user_alice" });
+    const otherToken = (await t.mutation(internal.admin.issueDeviceToken, { deviceCode: "SR-OTHER" })).token;
+    expect(other).toBeTruthy();
     expect((await post("/device/event", token, CRASH)).status).toBe(200);
+    expect((await post("/device/event", otherToken, CRASH)).status).toBe(200);
   });
 });
 

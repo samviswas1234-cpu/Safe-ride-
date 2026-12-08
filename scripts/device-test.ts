@@ -31,9 +31,11 @@ const isDiag = (r: Row) => r.line.includes('"type":"diag"');
 const isEvent = (r: Row) => r.line.includes('"type":"event"');
 const isAck = (r: Row) => r.line.includes('"type":"ack"');
 const isConfig = (r: Row) => r.line.includes('"type":"config"');
-// Cloud uploader notices (ESP32 2.0.0+) are status lines but not readings.
-const isCloudStatus = (r: Row) => /"type":"status","status":"(wifi_|upload_|auth_|event_)/.test(r.line);
-const isReading = (r: Row) => !isDiag(r) && !isEvent(r) && !isAck(r) && !isConfig(r) && !isCloudStatus(r);
+const isProof = (r: Row) => r.line.includes('"type":"proof"');
+// Cloud uploader notices (ESP32 2.0.0+) and ESP32-CAM recorder/link/clip notices are status
+// lines but not readings.
+const isCloudStatus = (r: Row) => /"type":"status","status":"(wifi_|upload_|auth_|event_|sd_|cam_|rec_|uno_link_|clip_)/.test(r.line);
+const isReading = (r: Row) => !isDiag(r) && !isEvent(r) && !isAck(r) && !isConfig(r) && !isProof(r) && !isCloudStatus(r);
 const readings = rows.slice(bootIdx + 1).filter(isReading).slice(0, want);
 const diagRows = rows.filter(isDiag);
 const eventRows = rows.filter(isEvent);
@@ -55,10 +57,11 @@ readings.forEach((r, i) => {
       : m.type === "ack" ? `ack:${m.cmd}`
       : m.type === "status" ? `status:${m.status}`
       : m.type === "config" ? "config"
+      : m.type === "proof" ? "proof"
       : `${m.fix ? "gps:fix" : "gps:nofix"}${m.sim ? ":sim" : ""}`;
-    if (m.device !== "SafeRide-ESP32") fail(`device=${m.device}`);
+    if (m.device !== "SafeRide-UNO" && m.device !== "SafeRide-CAM" && m.device !== "SafeRide-ESP32") fail(`device=${m.device}`);
     if (!m.fw || !FW.test(m.fw)) fail(`fw=${m.fw}`);
-    if (m.type === "diag" || m.type === "event" || m.type === "ack" || m.type === "config") {
+    if (m.type === "diag" || m.type === "event" || m.type === "ack" || m.type === "config" || m.type === "proof") {
       fail(`${m.type} line counted as a reading`);
     } else if (m.type === "gps" && m.sim) {
       warn("SIMULATED reading (sim:true): not a real position, never forwarded");
@@ -164,13 +167,17 @@ const I2C_ERR: Record<number, string> = {
 };
 const i2cText = (c: number | null) => (c === null ? "no I2C error code reported" : `I2C error ${c}: ${I2C_ERR[c] ?? "unknown code"}`);
 
-type Diag = NonNullable<ReturnType<typeof parseTelemetryLine>> & { type: "diag" };
+type Diag = Extract<NonNullable<ReturnType<typeof parseTelemetryLine>>, { type: "diag"; oled: unknown }>;
 const diags: { t_ms: number; d: Diag }[] = [];
 let diagRejected = 0;
 console.log("\nDiag lines:");
 for (const r of diagRows) {
   const m = parseTelemetryLine(r.line);
   if (!m || m.type !== "diag") { diagRejected++; console.log(`  ${String(r.t_ms).padStart(6)} ms  FAIL  rejected by the app's parser: ${r.line}`); continue; }
+  if (!("oled" in m)) {   // ESP32-CAM diag: no OLED or GPS counters, listed but not diagnosed here
+    console.log(`  ${String(r.t_ms).padStart(6)} ms  ${m.event.padEnd(14)} CAM cam=${m.cam} sd=${m.sd} rec=${m.rec} uno_link=${m.uno_link} wifi=${m.wifi} cloud=${m.cloud}`);
+    continue;
+  }
   diags.push({ t_ms: r.t_ms, d: m });
   const why = m.event === "oled_lost" ? `OLED lost, ${i2cText(m.i2c_err)}`
     : m.event === "oled_recovered" ? "OLED answers again, display re-initialised"

@@ -1,7 +1,10 @@
 // Crash alerts: limits and message formatting. No I/O here, so it is easy to test.
+import type { MedicalInfo } from "./profile";
 
 /** The rider's cancel window on the device (firmware CRASH_CANCEL_MS). */
 export const CANCEL_WINDOW_S = 10;
+/** A crash report's position older than this is described as "last known", with its age. */
+export const STALE_POSITION_MS = 2 * 60_000;
 /**
  * Wait this long after a crash arrives before alerting: the cancel window plus 5 s for the
  * cancel to reach us over Wi-Fi. A cancel that is later still sends an "all clear".
@@ -15,10 +18,18 @@ export const MAX_INVITES_PER_DAY = 10;
 export const LINK_TTL_MS = 48 * 3600_000;
 /** At most one test alert per device per minute. */
 export const TEST_COOLDOWN_MS = 60_000;
+/**
+ * Real crashes alerted per device in a window. A faulty or abused device cannot make contacts
+ * dozens of calls; crashes past the cap are still stored, just not alerted.
+ */
+export const MAX_ALERTED_CRASHES = 3;
+export const ALERT_CAP_WINDOW_MS = 10 * 60_000;
 export const MAX_NAME_LENGTH = 60;
 export const DEFAULT_EMAIL_FROM = "SafeRide Alerts <alerts@saferide.grk2012.me>";
 
-export type AlertKind = "crash" | "cancelled" | "test";
+export type AlertKind = "crash" | "cancelled" | "test" | "sos";
+/** Two SOS presses this close together count as one. */
+export const SOS_DEDUPE_MS = 60_000;
 
 /** Trimmed, lower-cased email, or null if it does not look like one address. */
 export function normalizeEmail(raw: unknown): string | null {
@@ -65,13 +76,34 @@ export type AlertInfo = {
   longitude: number | null;
   /** Where the position came from: the crash report itself, or the last status before it. */
   positionSource: "event" | "last_status" | null;
-  /** Age of a last_status position at crash time, in ms. */
+  /**
+   * Age of the position at crash time, in ms: for last_status, how long before the crash it
+   * arrived; for event, how old the device's fix was (null when the device did not say).
+   */
   positionAgeMs: number | null;
   speedBefore: number | null;
   speedAfter: number | null;
   peakG: number | null;
+  /** The rider's medical profile. Only set for crash and SOS alerts, and only non-empty fields. */
+  medical?: MedicalInfo | null;
   timeZone?: string;
 };
+
+/** The "Medical info" paragraph (one line per field), or null when there is nothing to show. */
+function medicalSection(m: MedicalInfo | null | undefined): string | null {
+  if (!m) return null;
+  const rows: [string, string | undefined][] = [
+    ["Name", m.fullName],
+    ["Blood group", m.bloodGroup],
+    ["Allergies", m.allergies],
+    ["Conditions", m.conditions],
+    ["Medications", m.medications],
+    ["Notes", m.emergencyNotes],
+  ];
+  // Free text may contain line breaks; keep each field on one line so the block stays readable.
+  const body = rows.filter(([, v]) => v).map(([k, v]) => `${k}: ${v!.replace(/\s*\n\s*/g, "; ")}`);
+  return body.length ? `Medical info (shared by the rider for emergencies):\n${body.join("\n")}` : null;
+}
 
 /** Subject and plain-text body. The same text goes to Telegram and into the email. */
 export function alertMessage(a: AlertInfo): { subject: string; lines: string[] } {
@@ -94,14 +126,19 @@ export function alertMessage(a: AlertInfo): { subject: string; lines: string[] }
       ],
     };
   }
-  const lines = [
-    `SafeRide detected a possible crash on "${a.deviceName}" at ${when}.`,
-    `The rider did not cancel the alert within ${CANCEL_WINDOW_S} seconds.`,
-  ];
+  const sos = a.kind === "sos";
+  const lines = sos
+    ? [`The rider of "${a.deviceName}" pressed SOS in the SafeRide app at ${when} and needs help.`]
+    : [
+      `SafeRide detected a possible crash on "${a.deviceName}" at ${when}.`,
+      `The rider did not cancel the alert within ${CANCEL_WINDOW_S} seconds.`,
+    ];
   if (a.latitude !== null && a.longitude !== null) {
-    const where = a.positionSource === "event"
-      ? "from the crash report"
-      : `last known position, ${Math.max(1, Math.round((a.positionAgeMs ?? 0) / 60_000))} min before the crash`;
+    const what = sos ? "SOS" : "crash";
+    const fresh = a.positionSource === "event" && (a.positionAgeMs ?? 0) <= STALE_POSITION_MS;
+    const where = fresh
+      ? `from the ${sos ? "rider's phone" : "crash report"}`
+      : `last known position, ${Math.max(1, Math.round((a.positionAgeMs ?? 0) / 60_000))} min before the ${what}`;
     lines.push(`Location (${where}): ${mapsLink(a.latitude, a.longitude)}`);
   } else {
     lines.push("Location: unknown (no GPS fix).");
@@ -112,14 +149,16 @@ export function alertMessage(a: AlertInfo): { subject: string; lines: string[] }
   }
   if (a.peakG !== null) facts.push(`impact ${a.peakG.toFixed(1)} g`);
   if (facts.length) lines.push(`Detected: ${facts.join(", ")}.`);
+  const medical = medicalSection(a.medical);
+  if (medical) lines.push(medical);
   lines.push("Call the rider now. If you cannot reach them, call local emergency services and share the location.");
-  return { subject: `SafeRide CRASH ALERT: ${a.deviceName}`, lines };
+  return { subject: sos ? `SafeRide SOS: ${a.deviceName}` : `SafeRide CRASH ALERT: ${a.deviceName}`, lines };
 }
 
 /** Minimal HTML version of the message, with links and an unsubscribe footer. */
 export function alertEmailHtml(lines: string[], unsubscribeUrl: string): string {
   const body = lines
-    .map((l) => escapeHtml(l).replace(/(https:\/\/maps\.google\.com\/\?q=[0-9.,-]+)/g, '<a href="$1">$1</a>'))
+    .map((l) => escapeHtml(l).replace(/(https:\/\/maps\.google\.com\/\?q=[0-9.,-]+)/g, '<a href="$1">$1</a>').replace(/\n/g, "<br>"))
     .map((l) => `<p>${l}</p>`)
     .join("\n");
   return `<!doctype html><html><body style="font-family:sans-serif;font-size:16px;line-height:1.4">
