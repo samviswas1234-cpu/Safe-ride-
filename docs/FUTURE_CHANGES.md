@@ -6,55 +6,51 @@ Planned changes that are **not** part of the current build. Each entry says what
 
 ## Planned
 
-### 1. Merge with the frontend repository
-
-The dashboard lives in a separate frontend repository. Merge it with this one so the Convex functions and the UI that calls them ship together. Touches: repository layout (`convex/` stays at the root), CI (`test.yml`, `deploy.yml`) and the docs.
-
-### 2. Over-the-air (OTA) firmware updates for the ESP32-CAM
+### 1. Over-the-air (OTA) firmware updates for the ESP32-CAM
 
 Today the CAM is flashed over USB only, with the `huge_app` partition scheme (3 MB app, no OTA slot). OTA would let a deployed device take a new build without a cable. It needs an OTA partition layout (a smaller app, which the camera, TLS and BLE build must still fit), signed images and a rollback path. Touches: `firmware/saferide_cam/`, partition table, and the backend (to host or announce versions). The UNO has no radio and stays on USB.
 
-### 3. Provisioning without USB
+### 2. Provisioning without USB
 
 Wi-Fi credentials and the upload token are written over USB with `scripts/provision-esp32.ps1`. The hotspot name and password already go over BLE from the phone. The upload token and URL still need USB (`token` and `url` are USB only). Moving them to the phone needs a safe hand-over that never sends the token over BLE. Touches: `firmware/saferide_cam/` and the phone app.
 
-### 4. Flash and NVS encryption
+### 3. Flash and NVS encryption
 
 The Wi-Fi password and token are stored in NVS without encryption. Enabling ESP32 flash encryption and NVS encryption protects them if the flash is dumped. It changes how the board is flashed. Touches: firmware build and provisioning steps.
 
-### 5. Cellular upload (SIM7600-class modem)
+### 4. Cellular upload (SIM7600-class modem)
 
 For rides without Wi-Fi. A cellular modem would let the device upload on its own. It needs extra hardware, power design, a SIM plan and a rework of the network task. Touches: hardware and `firmware/saferide_cam/`.
 
-### 6. Root CA rotation plan for `certs.h`
+### 5. Root CA rotation plan for `certs.h`
 
 The firmware embeds GTS Root R1, GTS Root R4 and GlobalSign Root CA, and never uses insecure TLS. If Convex's certificate chain moves to a root that is not embedded, uploads fail. Decide how roots are tracked, how often `certs.h` is reviewed, and how deployed devices get the new bundle (ties in with OTA).
 
-### 7. Alert channels beyond email and Telegram
+### 6. Alert channels beyond email and Telegram
 
 SMS reaches phones without Telegram or data, but Indian numbers need DLT sender registration first, and every message costs money. Push notifications from the dashboard app are another option once it is a PWA or mobile app.
 
-### 8. Emergency-contact UI in the dashboard
+### 7. Emergency-contact UI in the dashboard
 
 The backend functions exist (`alerts.contacts`, `addEmailContact`, `addTelegramContact`, `removeContact`, `sendTest`, `deliveries`). The frontend repo needs a screen for them.
 
-### 9. Mobile app as the device's gateway
+### 8. Mobile app as the device's gateway
 
-The rider signs in on the phone app with the account the device is paired to, and the app connects to that device. It forwards telemetry and crash and cancel events to Convex over mobile data with the existing owner functions (`telemetry.ingest`, `events.report`), so crash alerts work away from Wi-Fi. Push notifications to the app can then be an alert channel too (item 7). The backend already counts a crash or cancel that arrives by both paths once (`convex/lib/report.ts`, `duplicate:true`), so nothing changes there. Touches: a new app and firmware (the phone link).
+The rider signs in on the phone app with the account the device is paired to, and the app connects to that device. It forwards telemetry and crash and cancel events to Convex over mobile data with the existing owner functions (`telemetry.ingest`, `events.report`), so crash alerts work away from Wi-Fi. Push notifications to the app can then be an alert channel too (item 6). The backend already counts a crash or cancel that arrives by both paths once (`convex/lib/report.ts`, `duplicate:true`), so nothing changes there. Touches: a new app and firmware (the phone link).
 
-### 10. CAM to UNO cancel wire
+### 9. CAM to UNO cancel wire
 
 A cancel from the phone reaches the CAM, which tells the cloud. The UNO never sees it, so its OLED alert only ends by itself after 10 s. A wire from the CAM to the UNO (CAM U0T to a UNO input) would let the UNO clear its alert. The UNO must not use D10/D11 software serial for it: NeoSWSerial allows one listener and disables interrupts while transmitting, which corrupts GPS on D2. It needs a hardware solution, or a protocol change that keeps the GPS reads safe. Touches: both firmwares and the wiring.
 
-### 11. Upload the next segment after a crash
+### 10. Upload the next segment after a crash
 
 Only the segment recording at the moment of the crash is uploaded. A crash late in that segment leaves little of the aftermath. Uploading the next segment too would show more, at the cost of another 9 MB per crash and more storage. Touches: `firmware/saferide_cam/clip.cpp`, the clip endpoints (one clip per crash today) and the storage quota.
 
-### 12. Per-device clip cap
+### 11. Per-device clip cap
 
 Convex's free and Starter plans include 1 GB of file storage. At about 9 MB a clip kept 30 days, that is about 110 clips. Heavy testing with `crash()` (each test crash gets a clip) can fill it. If storage gets tight, cap stored clips per device (for example 20) and delete the oldest, or refuse new ones with a clear error. Touches: `convex/deviceApi.ts`, `convex/crons.ts`, `convex/README.md`.
 
-### 13. _More to come_
+### 12. _More to come_
 
 ---
 
@@ -69,6 +65,10 @@ Convex's free and Starter plans include 1 GB of file storage. At about 9 MB a cl
 ---
 
 ## Done
+
+### Closed: merge with the frontend repository
+
+Closed on 2026-12-08 without merging. The dashboard and the phone app stay in their own repositories; this repository stays backend and firmware only.
 
 ### Moved to a UNO + ESP32-CAM build, DevKit firmware archived
 
