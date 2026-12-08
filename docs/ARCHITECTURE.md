@@ -407,9 +407,9 @@ Each state change prints a `clip_*` line. The `clips` command lists them.
 
 The web dashboard (Vite/React, Web Serial, Leaflet map) was removed from
 this repository, along with `index.html`, `gps.html` and the GitHub
-Pages workflow. It lives in a separate frontend repository that will be
-merged with this one later. This repository does not host or build any
-UI.
+Pages workflow. It lives in a separate frontend repository and stays
+there (the planned merge was closed on 2026-12-08). This repository does
+not host or build any UI.
 
 The dashboard uses this backend through Convex functions:
 
