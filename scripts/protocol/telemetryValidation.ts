@@ -92,13 +92,16 @@ function readOptionalBoolean(o: Record<string, unknown>, key: string): boolean {
   return value;
 }
 
-/** Absent or null -> null. Otherwise "YYYY-MM-DDTHH:MM:SSZ" naming a real date and time. */
+/**
+ * Absent or null -> null. Otherwise "YYYY-MM-DDTHH:MM:SSZ"; a well-formed but impossible date
+ * ("2000-00-00T00:00:00Z" from a GPS that has no date yet) is read as null, never refused.
+ */
 function readOptionalUtc(o: Record<string, unknown>): string | null {
   const value = o.utc;
   if (value === undefined || value === null) return null;
   if (typeof value !== "string" || !UTC_PATTERN.test(value)) fail("invalid utc");
   const t = Date.parse(value);
-  if (Number.isNaN(t) || new Date(t).toISOString().slice(0, 19) + "Z" !== value) fail("invalid utc");
+  if (Number.isNaN(t) || new Date(t).toISOString().slice(0, 19) + "Z" !== value) return null;
   return value;
 }
 

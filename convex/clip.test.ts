@@ -71,6 +71,12 @@ describe("crash events with boot id, position age and GPS time", () => {
     expect(parseEvent({ ...UNO_CRASH, utc: "2026-12-07T16:20:00Z" }, now)).toMatchObject({ deviceTime: now - 31_000 });
   });
 
+  test("a GPS with no date yet (utc 2000-00-00) does not get the crash refused", async () => {
+    expect((await report({ ...UNO_CRASH, utc: "2000-00-00T00:00:00Z" })).success).toBe(true);
+    const [e] = await events();
+    expect(e.deviceTime).toBeUndefined();
+  });
+
   test("with a boot id, a repeat is recognised by (boot, id) even if its readings differ", async () => {
     const first = await report(UNO_CRASH);
     const again = await report({ ...UNO_CRASH, speed_before: 41 });

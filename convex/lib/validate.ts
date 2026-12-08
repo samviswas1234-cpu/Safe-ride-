@@ -142,8 +142,10 @@ function optUtc(o: Record<string, unknown>, now: number): number | null {
   const v = o.utc;
   if (v === undefined || v === null) return null;
   if (typeof v !== "string" || !UTC_PATTERN.test(v)) throw new Invalid("Invalid utc.");
+  // A well-formed but impossible date ("2000-00-00T00:00:00Z" from a GPS that has no date yet) is
+  // ignored, never refused: a crash must not be dropped because of the device clock.
   const ms = Date.parse(v);
-  if (!Number.isFinite(ms)) throw new Invalid("Invalid utc.");
+  if (!Number.isFinite(ms) || new Date(ms).toISOString().slice(0, 19) + "Z" !== v) return null;
   if (ms < now - DEVICE_TIME_MAX_PAST_MS || ms > now + DEVICE_TIME_MAX_FUTURE_MS) return null;
   return ms;
 }

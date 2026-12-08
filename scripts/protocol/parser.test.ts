@@ -331,8 +331,17 @@ test("older lines still parse and get null for the new fields", () => {
   expect(parse('{"device":"SafeRide-ESP32","fw":"2.3.0","type":"ack","cmd":"unbond","ok":true}')?.type).toStrictEqual("ack");
 });
 
+test("an impossible utc date (a GPS with no date yet) reads as null, not rejected", () => {
+  for (const utc of ["2000-00-00T00:00:00Z", "2026-13-07T16:20:31Z", "2026-12-07T25:20:31Z", "2026-02-30T10:00:00Z"]) {
+    const g = parse(uno(UNO_GPS.replace('"utc":"2026-12-07T16:20:31Z"', `"utc":"${utc}"`)));
+    const c = parse(uno(UNO_CRASH.replace('"utc":"2026-12-07T16:20:31Z"', `"utc":"${utc}"`)));
+    expect([g?.type, c?.type]).toStrictEqual(["gps", "event"]);
+    expect([(g as { utc: unknown }).utc, (c as { utc: unknown }).utc]).toStrictEqual([null, null]);
+  }
+});
+
 test("bad utc, boot and fix_age_ms are rejected", () => {
-  for (const utc of ['"2026-12-07 16:20:31"', '"2026-12-07T16:20:31"', '"2026-12-07T16:20:31+00:00"', '"2026-13-07T16:20:31Z"', '"2026-12-07T25:20:31Z"', '"2026-02-30T10:00:00Z"', "12345", "true"]) {
+  for (const utc of ['"2026-12-07 16:20:31"', '"2026-12-07T16:20:31"', '"2026-12-07T16:20:31+00:00"', "12345", "true"]) {
     rejected(uno(UNO_GPS.replace('"utc":"2026-12-07T16:20:31Z"', `"utc":${utc}`)));
     rejected(uno(UNO_CRASH.replace('"utc":"2026-12-07T16:20:31Z"', `"utc":${utc}`)));
   }

@@ -187,6 +187,12 @@ static void bumpBootCounter() {
 static bool utcNow(char *buf) {
   if (simOn || !gps.date.isValid() || !gps.time.isValid()) return false;
   if (gps.date.age() >= UTC_MAX_AGE_MS || gps.time.age() >= UTC_MAX_AGE_MS) return false;
+  // Before the receiver knows the date, the NEO-6M sends empty RMC date fields and TinyGPSPlus
+  // still marks them valid, as 2000-00-00. Only send a real calendar date.
+  if (gps.date.year() < 2024 || gps.date.month() < 1 || gps.date.month() > 12 || gps.date.day() < 1 ||
+      gps.date.day() > 31 || gps.time.hour() > 23 || gps.time.minute() > 59 || gps.time.second() > 59) {
+    return false;
+  }
   snprintf_P(buf, 21, PSTR("%04u-%02u-%02uT%02u:%02u:%02uZ"), (unsigned)gps.date.year(),
              (unsigned)gps.date.month(), (unsigned)gps.date.day(), (unsigned)gps.time.hour(),
              (unsigned)gps.time.minute(), (unsigned)gps.time.second());
