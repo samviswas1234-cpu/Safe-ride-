@@ -10,13 +10,13 @@ Planned changes that are **not** part of the current build. Each entry says what
 
 The dashboard lives in a separate frontend repository. Merge it with this one so the Convex functions and the UI that calls them ship together. Touches: repository layout (`convex/` stays at the root), CI (`test.yml`, `deploy.yml`) and the docs.
 
-### 2. Over-the-air (OTA) firmware updates
+### 2. Over-the-air (OTA) firmware updates for the ESP32-CAM
 
-Today the firmware is updated over USB only. OTA updates would let a deployed device take a new build without a cable. It needs signed images and a rollback path. Touches: `firmware/saferide_esp32/`, partition table, and the backend (to host or announce versions).
+Today the CAM is flashed over USB only, with the `huge_app` partition scheme (3 MB app, no OTA slot). OTA would let a deployed device take a new build without a cable. It needs an OTA partition layout (a smaller app, which the camera, TLS and BLE build must still fit), signed images and a rollback path. Touches: `firmware/saferide_cam/`, partition table, and the backend (to host or announce versions). The UNO has no radio and stays on USB.
 
 ### 3. Provisioning without USB
 
-Wi-Fi credentials and the upload token are written over USB with `scripts/provision-esp32.ps1`. A BLE or captive-portal flow would let a rider set them from a phone. Touches: firmware and a phone-facing UI.
+Wi-Fi credentials and the upload token are written over USB with `scripts/provision-esp32.ps1`. The hotspot name and password already go over BLE from the phone. The upload token and URL still need USB (`token` and `url` are USB only). Moving them to the phone needs a safe hand-over that never sends the token over BLE. Touches: `firmware/saferide_cam/` and the phone app.
 
 ### 4. Flash and NVS encryption
 
@@ -24,7 +24,7 @@ The Wi-Fi password and token are stored in NVS without encryption. Enabling ESP3
 
 ### 5. Cellular upload (SIM7600-class modem)
 
-For rides without Wi-Fi. A cellular modem would let the device upload on its own. It needs extra hardware, power design, a SIM plan and a rework of the network task. Touches: hardware, `firmware/saferide_esp32/`.
+For rides without Wi-Fi. A cellular modem would let the device upload on its own. It needs extra hardware, power design, a SIM plan and a rework of the network task. Touches: hardware and `firmware/saferide_cam/`.
 
 ### 6. Root CA rotation plan for `certs.h`
 
@@ -42,13 +42,26 @@ The backend functions exist (`alerts.contacts`, `addEmailContact`, `addTelegramC
 
 The rider signs in on the phone app with the account the device is paired to, and the app connects to that device. It forwards telemetry and crash and cancel events to Convex over mobile data with the existing owner functions (`telemetry.ingest`, `events.report`), so crash alerts work away from Wi-Fi. Push notifications to the app can then be an alert channel too (item 7). The backend already counts a crash or cancel that arrives by both paths once (`convex/lib/report.ts`, `duplicate:true`), so nothing changes there. Touches: a new app and firmware (the phone link).
 
-### 10. _More to come_
+### 10. CAM to UNO cancel wire
+
+A cancel from the phone reaches the CAM, which tells the cloud. The UNO never sees it, so its OLED alert only ends by itself after 10 s. A wire from the CAM to the UNO (CAM U0T to a UNO input) would let the UNO clear its alert. The UNO must not use D10/D11 software serial for it: NeoSWSerial allows one listener and disables interrupts while transmitting, which corrupts GPS on D2. It needs a hardware solution, or a protocol change that keeps the GPS reads safe. Touches: both firmwares and the wiring.
+
+### 11. Upload the next segment after a crash
+
+Only the segment recording at the moment of the crash is uploaded. A crash late in that segment leaves little of the aftermath. Uploading the next segment too would show more, at the cost of another 9 MB per crash and more storage. Touches: `firmware/saferide_cam/clip.cpp`, the clip endpoints (one clip per crash today) and the storage quota.
+
+### 12. Per-device clip cap
+
+Convex's free and Starter plans include 1 GB of file storage. At about 9 MB a clip kept 30 days, that is about 110 clips. Heavy testing with `crash()` (each test crash gets a clip) can fill it. If storage gets tight, cap stored clips per device (for example 20) and delete the oldest, or refuse new ones with a clear error. Touches: `convex/deviceApi.ts`, `convex/crons.ts`, `convex/README.md`.
+
+### 13. _More to come_
 
 ---
 
 ## Follow-ups
 
-- **Hardware test:** run the ESP32 firmware on the real board with the NEO-6M, OLED and MPU-6050, and confirm the OLED controller, I2C addresses and the crash thresholds on a real ride-like profile.
+- **Feasibility gate 3a measurement (open):** run the ESP32-CAM with the camera, SD, Wi-Fi + TLS and BLE together and measure flash headroom (at least 15 % of 3 MB free), the smallest free internal block during a TLS handshake (target 30 KB or more), PSRAM free, and fps with and without an upload (target 80 % or more). If a target is missed, bring options back (lower resolution, BLE off while uploading, fewer frame buffers) before changing the architecture.
+- **Hardware test of the whole build:** the CAM, its recorder, the UNO to CAM link (a level shifter or divider is not fitted yet), BLE, cloud and clips have not run on the real board. Follow `docs/TEST_PLAN.md` (H1 to H15). Confirm the GPS crash thresholds on a ride-like profile. No MPU-6050 is fitted, so crash detection is GPS deceleration only.
 - **Clerk production instance** once a domain exists. The development instance allows 100 users and shows a "Development mode" badge. Moving to production is a key swap.
 - **Measure Convex free-plan usage** after a week of direct upload. At the 30 s default one device makes about 86,000 uploads a month (up to ~175,000 function calls) against the 1,000,000 free allowance; lower `interval` toward 10 s only for a few devices.
 - **Delete the paused Supabase project** after 30 days, and the `pg_dump` with it.
@@ -56,6 +69,10 @@ The rider signs in on the phone app with the account the device is paired to, an
 ---
 
 ## Done
+
+### Moved to a UNO + ESP32-CAM build, DevKit firmware archived
+
+The hardware is now an Arduino UNO (GPS, OLED, crash detection) plus an AI-Thinker ESP32-CAM (video, BLE, Wi-Fi uplink, crash clip upload). The ESP32 DevKit firmware 2.3.0 moved to `firmware/archive/saferide_esp32_devkit/` as reference. It must never be flashed on the ESP32-CAM (GPIO16 is PSRAM, GPIO21/22 are camera pins). New: UNO firmware 1.3.0 (10 s cancel window, 30 s cooldown, `boot` counter, `utc`, `fix_age_ms`), ESP32-CAM firmware 0.2.0 (`firmware/saferide_cam/`), crash clips in Convex file storage (owner only, 30 days, no video in alerts), device health, and `events.acknowledge`. The firmware compiles. The CAM and its UNO link are not verified on hardware yet (see Follow-ups).
 
 ### Several devices per account, forgetting a device, and a verified Bluetooth link
 
@@ -71,7 +88,7 @@ A crash that the rider does not cancel within 10 s alerts the device's emergency
 
 ### ESP32 with direct Convex upload
 
-The Arduino UNO was replaced by an ESP32 (firmware 2.0.0, `firmware/saferide_esp32/`). The device now uploads over Wi-Fi straight to Convex: its latest reading every `interval` seconds (default 5) to `POST /device/telemetry`, and crash and cancel events, in order with retry, to `POST /device/event`. Uploads use per-device tokens (stored only as SHA-256), HTTPS with embedded root CAs, and run in a task on core 0 so GPS parsing is never blocked. The USB JSON-lines protocol and commands are unchanged apart from new `diag` fields and the Wi-Fi/cloud config commands. The device must still be paired by its owner before uploads are accepted, and the same ingest and report code runs on both the device and browser paths, so privacy rules are unchanged. Provisioning is `scripts/provision-esp32.ps1`.
+The Arduino UNO was replaced by an ESP32 (firmware 2.0.0, later 2.3.0, now `firmware/archive/saferide_esp32_devkit/`). The current build is a UNO plus an ESP32-CAM again (see above); the DevKit entry below is history. The device now uploads over Wi-Fi straight to Convex: its latest reading every `interval` seconds (default 5) to `POST /device/telemetry`, and crash and cancel events, in order with retry, to `POST /device/event`. Uploads use per-device tokens (stored only as SHA-256), HTTPS with embedded root CAs, and run in a task on core 0 so GPS parsing is never blocked. The USB JSON-lines protocol and commands are unchanged apart from new `diag` fields and the Wi-Fi/cloud config commands. The device must still be paired by its owner before uploads are accepted, and the same ingest and report code runs on both the device and browser paths, so privacy rules are unchanged. Provisioning is `scripts/provision-esp32.ps1`.
 
 ### This repository is now backend and firmware only
 

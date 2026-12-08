@@ -10,8 +10,10 @@ This repository holds the **Arduino UNO and ESP32-CAM firmware**, the **Convex b
 
 The current hardware is an **Arduino UNO** and an **AI-Thinker ESP32-CAM**:
 
-- The UNO reads a NEO-6M GPS module and an MPU-6050, shows status on an OLED, detects crashes from sudden deceleration or impact, and prints one JSON line per reading.
-- The ESP32-CAM records video to its microSD card in 30 s segments. It receives the UNO's lines over one serial wire, talks to the rider's phone over Bluetooth, and uploads readings, crash events and the crash clip to Convex over the phone's hotspot. The ESP32-CAM firmware is being built; see `docs/FUTURE_CHANGES.md`.
+- The UNO reads a NEO-6M GPS module, shows status on an SSD1306 OLED, detects crashes from sudden deceleration (GPS only, no MPU-6050 is fitted), and prints one JSON line per second.
+- The ESP32-CAM records video to its 16 GB FAT32 microSD card in 30 s segments. It receives the UNO's lines over one serial wire, talks to the rider's phone over Bluetooth, and uploads readings, crash events and the crash clip to Convex over the phone's hotspot. The rider switches the hotspot on by hand. Clips are visible to the owner only, kept 30 days, and never sent in alerts.
+
+**Status.** Both firmwares compile (UNO 1.3.0, ESP32-CAM 0.2.0). Nothing on the ESP32-CAM, and no UNO to CAM link, is verified on hardware yet. See `docs/TEST_PLAN.md`.
 
 If the rider does not cancel a crash within 10 s, Convex alerts the device's emergency contacts by email and Telegram, with a map link to the crash location. Contacts must opt in first.
 
@@ -20,7 +22,7 @@ The earlier ESP32 DevKit firmware is kept in `firmware/archive/` as reference on
 ## Data path
 
 ```
-NEO-6M GPS (+ MPU-6050) -> Arduino UNO -> serial (JSON lines) -> ESP32-CAM -> microSD (30 s video segments)
+NEO-6M GPS -> Arduino UNO -> serial (JSON lines) -> ESP32-CAM -> microSD (30 s video segments)
                                                                           -> Bluetooth LE -> phone app -> Convex
                                                                           -> Wi-Fi (phone hotspot), HTTPS -> Convex (/device/telemetry, /device/event)
 ```
@@ -31,8 +33,9 @@ The signed-in app reads the same data through live Convex queries, and can forwa
 
 | Path | Contents |
 | --- | --- |
-| `firmware/saferide_uno/` | Arduino UNO sketch (GPS, crash detection, OLED), wiring and setup notes |
-| `firmware/archive/` | Earlier ESP32 DevKit firmware, kept as reference. Not for the ESP32-CAM |
+| `firmware/saferide_uno/` | Arduino UNO sketch 1.3.0 (GPS, crash detection, OLED), wiring and setup notes |
+| `firmware/saferide_cam/` | ESP32-CAM firmware 0.2.0 (recorder, UNO link, BLE, cloud upload, crash clips), wiring and setup notes |
+| `firmware/archive/` | Earlier ESP32 DevKit firmware 2.3.0, kept as reference. Never flash it on the ESP32-CAM |
 | `convex/` | Backend: schema, functions, HTTP endpoints, crons and tests |
 | `scripts/` | Device test, provisioning and account setup scripts |
 | `scripts/protocol/` | The serial protocol types and parser (shared contract with the frontend), with tests |
@@ -56,11 +59,13 @@ See [`convex/README.md`](convex/README.md) for Clerk setup, pairing codes, uploa
 
 ### Firmware
 
-See [`firmware/saferide_uno/README.md`](firmware/saferide_uno/README.md) for the UNO's wiring, libraries, build and upload. The ESP32-CAM firmware is not in the repository yet. Provisioning an upload token over USB currently targets the archived DevKit firmware:
+See [`firmware/saferide_uno/README.md`](firmware/saferide_uno/README.md) for the UNO's wiring, libraries, build and upload, and [`firmware/saferide_cam/README.md`](firmware/saferide_cam/README.md) for the ESP32-CAM's wiring (external 5 V supply of 2 A or more, level shifting on the UNO line), flashing and commands. Provisioning an upload token over USB targets the CAM by default:
 
 ```powershell
-pwsh scripts/provision-esp32.ps1 -Port COM5 -DeviceCode SR-DEMO-001 -Ssid "MyNetwork"
+pwsh scripts/provision-esp32.ps1 -Port COM5 -DeviceCode SR-DEMO-001
 ```
+
+Use `-Board devkit` only for the archived DevKit firmware. The rider's hotspot name and password are handed over later from the phone app over Bluetooth, or with `-Ssid` over USB.
 
 The device's owner must also pair it with a claim code. Until then, uploads are refused.
 
@@ -83,7 +88,9 @@ npm test && npm run typecheck
 
 - [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md): system design, serial protocol, safety notes
 - [`docs/TEST_PLAN.md`](docs/TEST_PLAN.md): end-to-end test checklist
+- [`docs/FUTURE_CHANGES.md`](docs/FUTURE_CHANGES.md): planned work
 - [`firmware/saferide_uno/README.md`](firmware/saferide_uno/README.md): UNO firmware setup
+- [`firmware/saferide_cam/README.md`](firmware/saferide_cam/README.md): ESP32-CAM firmware setup
 - [`firmware/archive/README.md`](firmware/archive/README.md): archived ESP32 DevKit firmware
 - [`convex/README.md`](convex/README.md): backend setup and contracts
 - [`scripts/migrate/README.md`](scripts/migrate/README.md): one-off Supabase data copy
